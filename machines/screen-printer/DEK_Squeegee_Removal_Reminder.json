@@ -1,0 +1,26 @@
+{
+  "logsDirectory": null,
+  "demo": null,
+  "preview": null,
+  "wwidAutofillMinutes": 30,
+  "wwidInstruction": "Please resolve accordingly and enter your 8-digit WWID before continuing.",
+  "title": "Remove the Squeegee.",
+  "titleFontSize": 36,
+  "fontFamily": "Segoe UI",
+  "fontSize": 13,
+  "logFile": {
+    "directory": "E:\\Config",
+    "filePattern": "EVENT.DAT",
+    "selectLatestBy": "lastWrite",
+    "contains": "Screen unloaded",
+    "pollIntervalMs": 500,
+    "encoding": "iso-8859-1",
+    "readExisting": false
+  },
+  "tasks": [
+    {
+      "id": "remove-squeegee",
+      "instruction": "Remove Squeegee before taking stencil out to avoid material drop onto tooling."
+    }
+  ]
+}

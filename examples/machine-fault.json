@@ -1,0 +1,32 @@
+{
+  "wwidAutofillMinutes": 30,
+  "wwidInstruction": "Please resolve accordingly and enter your 8-digit WWID before continuing.",
+  "title": "Feed alignment error",
+  "fontFamily": "Segoe UI",
+  "fontSize": 20,
+  "details": "Follow the <strong>approved instructions</strong> for the indicated station.",
+  "trigger": {
+    "channel": "Vendor-Machine/Operational",
+    "provider": "Vendor-Machine",
+    "eventId": 4100,
+    "fields": { "FaultCode": "ALIGNMENT" }
+  },
+  "correlationField": "StationId",
+  "tasks": [
+    {
+      "id": "inspect-station",
+      "instruction": "Complete the station inspection listed in the work instruction."
+    },
+    {
+      "id": "verify-alignment",
+      "instruction": "Run the alignment verification procedure at the affected station.",
+      "checker": "windows-event",
+      "completion": {
+        "channel": "Vendor-Machine/Operational",
+        "provider": "Vendor-Machine",
+        "eventId": 4101,
+        "fields": { "Result": "PASS" }
+      }
+    }
+  ]
+}
