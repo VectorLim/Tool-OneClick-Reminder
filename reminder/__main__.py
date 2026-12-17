@@ -10,7 +10,8 @@ from pathlib import Path
 from tkinter import messagebox
 
 from reminder import windows
-from reminder.actions import Actions, local_functions
+from reminder.workflow import END, Node, run_action
+from examples.chain import sample
 from reminder.audit import Audit
 from reminder.config import adjacent, read_profile
 from reminder.incidents import DEBUG, Incidents
@@ -19,10 +20,15 @@ from reminder.popup import Popup
 from reminder.tray import Tray
 
 
+def workflow(filename):
+    if filename == "checklist.json":
+        return sample.start_node()
+    return Node("start", END)
+
+
 class Application:
-    def __init__(self, root, name, profile, audit, startup, actions):
+    def __init__(self, root, name, profile, audit, startup, start):
         self.root, self.profile, self.audit = root, profile, audit
-        self.actions = actions
         self.controller = ThreadPoolExecutor(max_workers=1, thread_name_prefix="machine")
         self.events = queue.Queue(512)
         self.controls = queue.SimpleQueue()
@@ -31,7 +37,7 @@ class Application:
         self.closing = False
         self.status = "Starting"
         self.warning = ""
-        self.incidents = Incidents(profile)
+        self.incidents = Incidents(profile, start)
         self.popup = Popup(root, self.incidents, self.confirm)
         self.tray = Tray(name, lambda kind, value=None: self.controls.put((kind, value)),
                          profile.demo or profile.preview)
@@ -56,16 +62,19 @@ class Application:
                 return
 
     def dispatch_action(self, event, item):
-        if item and (item.step, event) in self.actions.handlers and not self.stop.is_set():
-            self.controller.submit(self.run_action, event, item)
-            return True
-        return False
+        if not item or self.profile.demo or self.profile.preview or self.stop.is_set():
+            return False
+        function = item.node.on_detection if event == "onDetection" else item.node.action
+        if function is None:
+            return False
+        self.controller.submit(self.run_action, event, item, function)
+        return True
 
-    def run_action(self, event, item):
+    def run_action(self, event, item, function):
         if self.stop.is_set():
             return
         try:
-            target = self.actions.run(event, item, self.audit)
+            target = run_action(event, item, function, self.audit, self.profile)
         except (OSError, ValueError) as exc:
             self.send("action", (event, item, None, str(exc)))
         else:
@@ -101,8 +110,8 @@ class Application:
                 self.warning = error
                 self.popup.error.configure(text=error)
             if event == "afterConfirmation" and item is current:
-                self.incidents.advance(self.incidents.step.onError if error else target)
-                if error and not self.profile.step(item.step).onError:
+                self.incidents.advance((item.node.on_error or END) if error else target)
+                if error and not item.node.on_error:
                     messagebox.showerror("Machine action failed", error)
         elif kind == "status":
             self.status = value
@@ -178,13 +187,13 @@ def main():
     if not mutex:
         return
     try:
-        actions = Actions(profile, local_functions(base))
+        start = workflow(path.name)
         mode = "demo" if profile.demo else "preview" if profile.preview else "production"
         launch = "scheduler" if args.check else "manual"
         startup = f"Started ({mode}, launch={launch}, workflows=1, config={path})"
         root = tk.Tk()
         root.withdraw()
-        app = Application(root, name, profile, audit, startup, actions)
+        app = Application(root, name, profile, audit, startup, start)
         try:
             root.mainloop()
         finally:

@@ -1,14 +1,23 @@
-"""Offline demonstration. No machine access or mouse input."""
-_previous_chain = None
-_attempt = 0
+"""A compiled example with no machine input. Each loop waits for the operator."""
+from reminder.workflow import END, Node
 
 
-def check(context):
-    global _previous_chain, _attempt
-    if _previous_chain != context.chain_id:
-        _previous_chain = context.chain_id
-        _attempt = 0
-    _attempt += 1
-    if _attempt == 1:
-        raise RuntimeError("Simulated failure")
-    return "repeat" if _attempt == 2 else "done"
+def start_node():
+    start = Node("start")
+    attempts = {}
+
+    def check(context):
+        attempt = attempts.get(context.chain_id, 0) + 1
+        if attempt == 1:
+            attempts[context.chain_id] = attempt
+            raise RuntimeError("Simulated failure")
+        if attempt == 2:
+            attempts[context.chain_id] = attempt
+            return start
+        del attempts[context.chain_id]
+        return END
+
+    retry = Node("retry", action=check)
+    retry.on_error = retry
+    start.next = Node("verify", action=check, on_error=retry)
+    return start

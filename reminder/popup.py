@@ -1,10 +1,40 @@
 import tkinter as tk
-from tkinter.font import Font
 from datetime import datetime
 from time import monotonic
 
-from reminder.incidents import runs, valid_input
+from reminder.incidents import valid_input
+from reminder.formatting import runs
 from reminder.windows import high_contrast, work_area
+
+
+class RichText(tk.Frame):
+    """Use Tk's measured line heights so mixed-size runs wrap without clipping."""
+
+    def __init__(self, parent, bg, fg):
+        super().__init__(parent, bg=bg, height=1)
+        self.text = tk.Text(self, wrap="word", relief="flat", bd=0, highlightthickness=0,
+                            bg=bg, fg=fg, cursor="arrow", takefocus=False, padx=0, pady=0)
+        self.text.place(relwidth=1, relheight=1)
+        self.text.bind("<Configure>", self.resize)
+
+    def resize(self, event=None):
+        if self.text.winfo_width() > 1:
+            pixels = self.text.count("1.0", "end", "update", "ypixels")
+            if pixels and pixels != self.winfo_reqheight():
+                self.configure(height=pixels)
+
+    def render(self, value, family, size, scale, bold=False):
+        widget = self.text
+        widget.configure(state="normal", font=(family, -max(1, round(size * scale))))
+        widget.delete("1.0", "end")
+        for index, (part, points, styles) in enumerate(runs(value, size, bold)):
+            tag = f"run{index}"
+            font = (family, -max(1, round(points * scale)), " ".join(sorted(styles)))
+            widget.tag_configure(tag, font=font, justify="center")
+            widget.insert("end", part, tag)
+        widget.configure(state="disabled")
+        widget.yview_moveto(0)
+        self.resize()
 
 
 class Popup:
@@ -48,8 +78,7 @@ class Popup:
                                 width=11, relief="solid", bd=1, pady=6)
         self.button.pack(side="left", padx=14)
         self.value.trace_add("write", self.edited)
-        self.instruction = tk.Label(w, bg=self.red, fg=self.white, text=p.wwidInstruction,
-                                    font=self.font)
+        self.instruction = RichText(w, self.red, self.white)
         self.instruction.pack(side="bottom", fill="x")
         self.canvas = tk.Canvas(w, bg=self.red, highlightthickness=0)
         self.bar = tk.Scrollbar(w, command=self.canvas.yview)
@@ -59,8 +88,7 @@ class Popup:
         self.content = self.canvas.create_window(0, 0, window=self.body, anchor="nw")
         self.body.bind("<Configure>", lambda e: self.canvas.configure(scrollregion=self.canvas.bbox("all")))
         self.canvas.bind("<Configure>", lambda e: self.canvas.itemconfigure(self.content, width=e.width))
-        self.title = tk.Label(self.body, bg=self.red, fg=self.yellow, text=incidents.title,
-                              font=(p.fontFamily, round(p.titleFontSize), "bold"))
+        self.title = RichText(self.body, self.red, self.yellow)
         self.title.pack(fill="x")
         self.timestamp = tk.Label(self.body, bg=self.red, fg=self.white)
         self.timestamp.pack(fill="x")
@@ -86,79 +114,56 @@ class Popup:
                                   font=(self.profile.fontFamily, -size, "bold"))
         left, _, right, _ = banner.bbox(text)
         r = int(size * .44)
-        for cx, fill in ((left-size, color), (right+size, self.yellow if normal else color)):
-            banner.create_polygon(cx-r, y+r, cx, y-r, cx+r, y+r, fill=fill)
+        for cx in (left - size, right + size):
+            banner.create_polygon(cx-r, y+r, cx, y-r, cx+r, y+r, fill=color)
             banner.create_text(cx, y + r//4, text="!", fill=banner["bg"],
                                font=(self.profile.fontFamily, -max(8, int(r*1.4)), "bold"))
 
     def layout(self, width, height):
         p = self.profile
         scale = min(width / 768, height / 546)
-        body = max(12, round(min(30, p.fontSize * 1.98) * scale))
         small = max(11, round(17 * scale))
         self.banner.configure(height=round(height * .17))
-        title = Font(family=p.fontFamily, size=-max(16, round(min(58, p.titleFontSize * 1.34) * scale)),
-                     weight="bold")
-        if title.measure(self.active.title) > width * .90:
-            title.configure(size=-max(16, int(abs(title["size"]) * width * .90 / title.measure(self.active.title))))
-        self.title_font = title
-        self.title.configure(font=title, wraplength=width * .91)
-        self.title.pack_configure(pady=(0, round(height * .025)))
+        step = self.queue.step
+        font_scale = scale * 4 / 3
+        self.title.render(step.title, p.fontFamily, p.titleFontSize, font_scale, bold=True)
+        self.title.pack_configure(padx=round(width * .045), pady=(0, round(height * .025)))
         self.timestamp.configure(font=("Consolas", -small, "bold"),
                                  text=f"Time    : {self.active.when.astimezone():%Y-%m-%d %H:%M:%S}")
         self.timestamp.pack_configure(pady=(0, round(height * .023)))
-        for row, label in self.rows:
+        for (row, label), text in zip(self.rows, step.instructions):
             row.pack_configure(padx=round(width * .084))
-            label.configure(font=(p.fontFamily, -body), padx=round(width * .035), pady=round(height * .025))
-            for tag in label.tag_names():
-                if tag != "sel":
-                    label.tag_configure(tag, font=(p.fontFamily, -body, "" if tag == "plain" else tag),
-                                        justify="center")
-            label.event_generate("<Configure>", when="tail")
-        self.instruction.configure(font=(p.fontFamily, -round(small * 1.23), "bold"), wraplength=width * .86)
+            label.pack_configure(padx=round(width * .035), pady=round(height * .025))
+            label.render(text, p.fontFamily, p.fontSize, font_scale)
+        if step.requireWwid:
+            self.instruction.pack_configure(padx=round(width * .07))
+            self.instruction.render(step.wwidInstruction, p.fontFamily, 16, font_scale, bold=True)
         self.error.configure(wraplength=width * .9)
         self.bottom.pack_configure(pady=round(height * .02))
         for widget in (self.prompt, self.button, self.entry):
             widget.configure(font=(p.fontFamily, -small, "bold"))
 
-    def add_row(self, task):
-        key = task["id"]
+    def add_row(self, key):
         row = tk.Frame(self.body, bg=self.panel, highlightthickness=1, highlightbackground=self.border)
         row.pack(fill="x", padx=12, pady=4)
-        variable = tk.BooleanVar(row, len(self.queue.step.tasks) == 1)
+        variable = tk.BooleanVar(row, len(self.queue.step.instructions) == 1)
         self.checks[key] = variable
         box = None
-        if len(self.queue.step.tasks) > 1:
+        if len(self.queue.step.instructions) > 1:
             box = tk.Checkbutton(row, variable=variable, bg=self.panel)
             box.pack(side="left")
-        label = tk.Text(row, font=self.font, wrap="word", height=1, width=1, relief="flat",
-                        padx=10, pady=8, bg=self.panel, fg=self.white, cursor="arrow", takefocus=False)
+        label = RichText(row, self.panel, self.white)
         self.rows.append((row, label))
         label.pack(fill="x", expand=True)
-        for text, styles in runs(task["instruction"]):
-            style = " ".join(name for name, tags in
-                             (("bold", {"b", "strong"}), ("italic", {"i", "em"}), ("underline", {"u"}))
-                             if styles & tags)
-            label.tag_configure(style or "plain", font=(*self.font, style))
-            label.insert("end", text, style or "plain")
-        label.configure(state="disabled")
-
-        def resize(event):
-            lines = label.count("1.0", "end", "displaylines")
-            height = max(1, lines[0] if lines else 1)
-            if height != int(label["height"]):
-                label.configure(height=height)
-
-        label.bind("<Configure>", resize)
         if box:
             def update(*args):
                 color = "#176237" if variable.get() and not self.contrast else self.panel
-                for widget in (label, row, box):
+                for widget in (label, label.text, row, box):
                     widget.configure(bg=color)
                 self.refresh()
 
             variable.trace_add("write", update)
-            label.bind("<Button-1>", lambda e: box.invoke())
+            label.text.bind("<Button-1>", lambda e: box.invoke())
             row.bind("<Button-1>", lambda e: box.invoke())
 
     def edited(self, *args):
@@ -215,11 +220,8 @@ class Popup:
             row.destroy()
         self.rows.clear()
         self.checks.clear()
-        for task in step.tasks:
-            self.add_row(task)
-        self.title.configure(text=self.active.title)
-        self.button.configure(text=step.confirmText, width=max(11, len(step.confirmText)))
-        self.instruction.configure(text=step.wwidInstruction)
+        for index in range(len(step.instructions)):
+            self.add_row(index)
         if step.requireWwid:
             self.prompt.pack(side="left", padx=10, before=self.button)
             self.entry.pack(side="left", before=self.button)

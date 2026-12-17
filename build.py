@@ -7,7 +7,6 @@ import sys
 from pathlib import Path
 from zipfile import ZipFile, ZIP_DEFLATED
 
-from reminder.actions import action_path, bindings
 from reminder.config import read_profile
 
 ROOT = Path(__file__).resolve().parent
@@ -34,15 +33,12 @@ def select(args):
 
 
 def package(exe, profile, output):
-    modules = {name.split(":")[0] for _, name in bindings(read_profile(profile))}
     output.mkdir(exist_ok=True)
     target = output / f"OneClickReminder-{profile.parent.name}-win-x86.zip"
     temp = target.with_suffix(".tmp")
     with ZipFile(temp, "w", ZIP_DEFLATED) as archive:
         archive.write(exe, EXE)
         archive.write(profile, profile.name)
-        for file in sorted(modules):
-            archive.write(action_path(profile.parent, file), file)
     temp.replace(target)
     print(target)
 
@@ -60,9 +56,7 @@ def main():
     if len({p.parent for p in profiles}) != len(profiles):
         raise SystemExit("Each machine needs its own folder for --all.")
     for profile in profiles:
-        for _, name in bindings(read_profile(profile)):
-            module = action_path(profile.parent, name.split(":")[0])
-            compile(module.read_bytes(), str(module), "exec")
+        read_profile(profile)
     subprocess.run([sys.executable, "-m", "PyInstaller", "--noconfirm", "--onefile",
                     "--windowed", "--noupx", "--name", "OneClickReminder", "--paths", str(ROOT),
                     "--specpath", "build", "--distpath", "build", "--workpath", "build/work",

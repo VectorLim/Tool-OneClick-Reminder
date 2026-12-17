@@ -1,18 +1,56 @@
 import tkinter as tk
+from tkinter.font import Font
 import unittest
+from unittest.mock import patch
 from datetime import datetime
 from pathlib import Path
 
-from reminder.config import read_profile
+from reminder.config import Profile, read_profile
 from reminder.incidents import Incidents
 from reminder.popup import Popup
 
 
 class PopupTests(unittest.TestCase):
+    def setUp(self):
+        self.root = tk.Tk()
+        self.root.withdraw()
+
+    def tearDown(self):
+        for timer in self.root.tk.call("after", "info"):
+            self.root.after_cancel(timer)
+        self.root.destroy()
+
+    @patch("reminder.popup.high_contrast", return_value=False)
+    def test_banner_and_character_formatting(self, contrast):
+        profile = Profile("Test", "A<size=34><b><i>B</i></b></size>C")
+        q = Incidents(profile)
+        popup = Popup(self.root, q, self.fail)
+        q.receive({}, 1, datetime.now())
+        popup.sync()
+        self.root.update()
+        self.assertFalse(popup.entry.winfo_ismapped())
+        self.assertEqual(popup.button["state"], "normal")
+        banner = popup.banner
+        for background, foreground in ((popup.red, popup.white), (popup.white, popup.red)):
+            self.assertEqual(banner["bg"], background)
+            triangles = [i for i in banner.find_all() if banner.type(i) == "polygon"]
+            self.assertEqual(len(triangles), 2)
+            for i in banner.find_all():
+                mark = banner.type(i) == "text" and banner.itemcget(i, "text") == "!"
+                self.assertEqual(banner.itemcget(i, "fill"), background if mark else foreground)
+            popup.flash()
+        text = popup.rows[0][1].text
+        def font_at(index):
+            tag, = text.tag_names(index)
+            return Font(root=self.root, font=text.tag_cget(tag, "font")).actual()
+        a, b, c = map(font_at, ("1.0", "1.1", "1.2"))
+        self.assertEqual(a, c)
+        self.assertGreater(b["size"], a["size"])
+        self.assertEqual((b["weight"], b["slant"]), ("bold", "italic"))
+        self.assertEqual(text.yview(), (0.0, 1.0))
+
     def test_manual_confirmation_and_expiry(self):
-        root = tk.Tk()
-        root.withdraw()
-        self.addCleanup(root.destroy)
+        root = self.root
         for path in Path("machines").glob("*/*.json"):
             q = Incidents(read_profile(path))
             calls = []

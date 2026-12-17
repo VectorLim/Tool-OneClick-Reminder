@@ -1,35 +1,17 @@
-import html
 import json
-import re
 import time
 import uuid
 from dataclasses import dataclass, field
 from datetime import datetime
 
+from reminder.workflow import END, Node, validate
+from reminder.formatting import plain
+
 DEBUG = "19570831"
-TAGS = re.compile(r"<(/?)(b|strong|i|em|u)\s*>|<br\s*/?\s*>", re.I)
 
 
 def valid_input(value):
     return len(value) <= 8 and all("0" <= c <= "9" for c in value)
-
-
-def runs(text):
-    styles = []
-    start = 0
-    for match in TAGS.finditer(text):
-        yield html.unescape(text[start:match.start()]), set(styles)
-        close, name = match.groups()
-        if not name:
-            yield "\n", set(styles)
-        else:
-            name = name.lower()
-            if not close:
-                styles.append(name)
-            elif name in styles:
-                styles.remove(name)
-        start = match.end()
-    yield html.unescape(text[start:]), set(styles)
 
 
 @dataclass
@@ -40,7 +22,7 @@ class Incident:
     correlation: str = None
     path: str = ""
     line: str = ""
-    step: str = "start"
+    node: Node = field(default_factory=lambda: Node("start", END))
     chain: str = ""
     resolved: bool = False
     key: str = field(default_factory=lambda: str(uuid.uuid4()))
@@ -49,6 +31,10 @@ class Incident:
     logged: bool = False
     shown: datetime = None
     started: float = None
+
+    @property
+    def step(self):
+        return self.node.name
 
     @property
     def identity(self):
@@ -62,9 +48,11 @@ class Incident:
 
 
 class Incidents:
-    def __init__(self, profile):
+    def __init__(self, profile, start=None):
         self.profile = profile
-        self.title = "".join(text for text, _ in runs(profile.title))
+        self.start = start or Node("start", END)
+        validate(self.start, profile)
+        self.title = plain(profile.title)
         self.pending = []
         self.last_id = ""
         self.expires = 0
@@ -79,12 +67,11 @@ class Incidents:
 
     def advance(self, target):
         previous = self.pending.pop(0)
-        if target is not None:
-            step = self.profile.step(target)
-            title = "".join(text for text, _ in runs(step.title))
+        if target is not END:
+            title = plain(self.profile.step(target.name).title)
             self.pending.insert(0, Incident(title, previous.number, previous.when,
                                             previous.correlation, previous.path, previous.line,
-                                            step=target, chain=previous.chain))
+                                            node=target, chain=previous.chain))
 
     @property
     def autofill(self):
@@ -100,7 +87,7 @@ class Incidents:
                 incident.count += 1
                 return
         item = Incident(self.title, number, when, correlation,
-                        fields.get("Path", ""), fields.get("Line", ""))
+                        fields.get("Path", ""), fields.get("Line", ""), node=self.start)
         item.chain = item.key
         self.pending.append(item)
         return item
@@ -116,15 +103,15 @@ class Incidents:
                 return True
         elif wwid:
             return False
-        return len(step.tasks) == 1 or all(t["id"] in checked for t in step.tasks)
+        return len(step.instructions) == 1 or all(i in checked for i in range(len(step.instructions)))
 
     def begin(self, wwid, checked):
         if not self.can_confirm(wwid, checked):
             raise ValueError("Complete the checklist and enter an eight-digit WWID.")
         item = self.current
         item.saving = True
-        tasks = {t["id"]: "manual" if len(self.step.tasks) == 1 or t["id"] in checked
-                 else "pending" for t in self.step.tasks}
+        tasks = {str(i + 1): "manual" if len(self.step.instructions) == 1 or i in checked
+                 else "pending" for i in range(len(self.step.instructions))}
         action, operator = ("DISMISSED", "DEBUG") if wwid == DEBUG else ("RESOLVED", wwid or "NONE")
         return item, action, operator, item.duration(), tasks
 
@@ -136,4 +123,4 @@ class Incidents:
             self.last_id = wwid
             self.expires = time.monotonic() + 60 * self.profile.wwidAutofillMinutes
         if not wait_for_action:
-            self.advance(None if wwid == DEBUG or isinstance(self.step.next, dict) else self.step.next)
+            self.advance(END if wwid == DEBUG else self.current.node.next or END)

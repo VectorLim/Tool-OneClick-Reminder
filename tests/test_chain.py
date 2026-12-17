@@ -7,8 +7,7 @@ from datetime import datetime
 from pathlib import Path
 from unittest.mock import patch
 
-from reminder.__main__ import Application
-from reminder.actions import Actions, local_functions
+from reminder.__main__ import Application, workflow
 from reminder.audit import Audit
 from reminder.config import read_profile
 from reminder.incidents import Incidents
@@ -23,25 +22,24 @@ class ChainTests(unittest.TestCase):
         example = Path("examples/chain")
         self.data = json.loads((example / "checklist.json").read_text())
         self.data["logFile"]["directory"] = str(self.base)
-        (self.base / "sample.py").write_bytes((example / "sample.py").read_bytes())
 
     def profile(self):
         self.path.write_text(json.dumps(self.data))
         return read_profile(self.path)
 
     def test_invalid_link(self):
-        self.data["steps"]["retry"]["onError"] = "missing"
-        with self.assertRaisesRegex(ValueError, "Unknown next"):
-            self.profile()
+        del self.data["steps"]["retry"]
+        with self.assertRaisesRegex(ValueError, "Missing popup text"):
+            Incidents(self.profile(), workflow("checklist.json"))
 
     def test_confirm_only_keeps_checklist(self):
-        self.data["requireWwid"] = False
-        self.data["tasks"] = [{"id": v, "instruction": v} for v in "ab"]
+        del self.data["requireWwid"]
+        self.data["instruction"] = ["Check A", "Check B"]
         q = Incidents(self.profile())
         q.receive({}, 1, datetime.now())
-        self.assertFalse(q.can_confirm("", {"a"}))
-        self.assertTrue(q.can_confirm("", {"a", "b"}))
-        self.assertFalse(q.can_confirm("19570831", {"a", "b"}))
+        self.assertFalse(q.can_confirm("", {0}))
+        self.assertTrue(q.can_confirm("", {0, 1}))
+        self.assertFalse(q.can_confirm("19570831", {0, 1}))
 
     def test_popup_action_retry_loop_and_finish(self):
         p = self.profile()
@@ -54,7 +52,7 @@ class ChainTests(unittest.TestCase):
         self.addCleanup(cancel_callbacks)
         audit = Audit(self.base)
         with patch("reminder.__main__.Tray"), patch("reminder.__main__.follow"):
-            app = Application(root, "Test", p, audit, "Started (test)", Actions(p, local_functions(self.base)))
+            app = Application(root, "Test", p, audit, "Started (test)", workflow("checklist.json"))
             self.addCleanup(app.controller.shutdown)
             popup = app.popup
 
@@ -81,7 +79,7 @@ class ChainTests(unittest.TestCase):
             self.assertEqual(popup.value.get(), "")
             popup.button.invoke()
             retry = step("retry")
-            self.assertEqual(popup.button["text"], "Retry")
+            self.assertEqual(popup.button["text"], "Confirm")
             self.assertEqual(retry.chain, first.key)
             popup.button.invoke()
             again = step("start")

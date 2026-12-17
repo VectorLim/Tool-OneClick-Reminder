@@ -14,7 +14,7 @@ class ConfigTests(unittest.TestCase):
             profile = read_profile(file)
             self.assertEqual(profile.logFile.pollIntervalMs, 500)
             self.assertFalse(profile.logFile.readExisting)
-            self.assertTrue(profile.tasks)
+            self.assertTrue(profile.instructions)
 
     def test_one_file_and_overrides(self):
         with TemporaryDirectory() as directory:
@@ -27,7 +27,7 @@ class ConfigTests(unittest.TestCase):
             path.write_text(json.dumps(data))
             p = read_profile(adjacent(base), demo=True, preview=True)
             self.assertEqual(p.output(base), base / "custom" / "demo")
-            data["tasks"][0]["checker"] = "old.dll"
+            data["instruction"] = [{"id": "old", "checker": "old.dll"}]
             path.write_text(json.dumps(data))
             with self.assertRaises(ValueError):
                 read_profile(path)
@@ -37,3 +37,16 @@ class ConfigTests(unittest.TestCase):
             (base / "b.json").touch()
             with self.assertRaises(ValueError):
                 adjacent(base)
+
+    def test_minimal_profile(self):
+        with TemporaryDirectory() as directory:
+            path = Path(directory) / "app.json"
+            data = {"title": "Check", "instruction": "Verify",
+                    "logFile": {"directory": ".", "filePattern": "evt", "contains": "CHECK"}}
+            path.write_text(json.dumps(data))
+            p = read_profile(path)
+            self.assertFalse(p.requireWwid or p.demo or p.preview or p.logFile.readExisting)
+            for obsolete in ("confirmText", "next", "actions", "onError", "tasks"):
+                path.write_text(json.dumps({**data, obsolete: "obsolete"}))
+                with self.assertRaises(ValueError):
+                    read_profile(path)
