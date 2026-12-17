@@ -1,4 +1,7 @@
-**/bin/
-**/obj/
 dist/
-dist-x86/
+.build-tools/
+.venv/
+build/
+__pycache__/
+*.py[cod]
+.serena/

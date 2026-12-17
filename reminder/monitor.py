@@ -1,0 +1,108 @@
+"""Follow the latest machine log without holding a handle between polls."""
+import codecs
+import ctypes as ct
+import fnmatch
+import msvcrt
+import os
+from datetime import datetime, timezone
+from pathlib import Path
+
+_create = ct.WinDLL("kernel32", use_last_error=True).CreateFileW
+_create.restype = ct.c_void_p
+_create.argtypes = (ct.c_wchar_p, ct.c_ulong, ct.c_ulong, ct.c_void_p,
+                    ct.c_ulong, ct.c_ulong, ct.c_void_p)
+
+
+def shared_reader(path):
+    # GENERIC_READ, share read/write/delete, OPEN_EXISTING.
+    handle = _create(str(path), 0x80000000, 7, None, 3, 0, None)
+    if handle == ct.c_void_p(-1).value:
+        raise ct.WinError(ct.get_last_error())
+    try:
+        fd = msvcrt.open_osfhandle(handle, os.O_RDONLY | os.O_BINARY)
+    except OSError:
+        ct.windll.kernel32.CloseHandle(ct.c_void_p(handle))
+        raise
+    return os.fdopen(fd, "rb", buffering=0)
+
+
+class Reader:
+    def __init__(self, config):
+        self.cfg = config
+        self.path = self.identity = None
+        self.reset()
+
+    def reset(self):
+        self.offset = self.number = 0
+        self.partial = ""
+        self.decoder = codecs.getincrementaldecoder(self.cfg.encoding)()
+
+    def latest(self):
+        cfg = self.cfg
+        best = None
+        with os.scandir(cfg.directory) as entries:
+            for entry in entries:
+                if not fnmatch.fnmatch(entry.name, cfg.filePattern) or not entry.is_file():
+                    continue
+                if cfg.pattern and not cfg.pattern.search(entry.name):
+                    continue
+                stamp = entry.stat().st_mtime_ns if cfg.selectLatestBy == "lastwrite" else 0
+                key = (stamp, entry.name)
+                if best is None or key > best:
+                    best = key
+        if not best:
+            raise FileNotFoundError(f"No {cfg.filePattern} in {cfg.directory}")
+        return Path(cfg.directory) / best[1]
+
+    def poll(self, emit):
+        path = self.latest()
+        with shared_reader(path) as stream:
+            stat = os.fstat(stream.fileno())
+            identity = (path, stat.st_dev, stat.st_ino, stat.st_ctime_ns)
+            if identity != self.identity or stat.st_size < self.offset:
+                first = self.identity is None
+                self.reset()
+                self.path, self.identity = path, identity
+                if first and not self.cfg.readExisting:
+                    self.offset = stat.st_size
+                    return
+            stream.seek(self.offset)
+            for _ in range(256):
+                block = stream.read(4096)
+                if not block:
+                    break
+                state = self.decoder.getstate()
+                try:
+                    lines = (self.partial + self.decoder.decode(block)).split("\n")
+                    if any(len(line) > 65536 for line in lines):
+                        raise ValueError("Log line exceeds 65536 characters. Check encoding.")
+                except ValueError:
+                    self.decoder.setstate(state)
+                    raise
+                self.offset += len(block)
+                self.partial = lines.pop()
+                for line in lines:
+                    self.number += 1
+                    line = line.rstrip("\r")
+                    if self.cfg.contains.casefold() in line.casefold():
+                        emit({"Path": str(path), "Line": line}, self.number, datetime.now(timezone.utc))
+
+
+def follow(config, send, stop):
+    reader = Reader(config)
+    previous = None
+    while not stop.is_set():
+        try:
+            matches = []
+            reader.poll(lambda *args: matches.append(args))
+            status = f"Listening to {reader.path}"
+        except (OSError, ValueError) as exc:
+            status = f"Retrying {config.directory} — {exc}"
+        for match in matches:
+            if stop.is_set():
+                return
+            send("match", match)
+        if status != previous:
+            send("status", status)
+            previous = status
+        stop.wait(config.pollIntervalMs / 1000)

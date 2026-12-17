@@ -1,0 +1,32 @@
+{
+  "logsDirectory": "example-logs",
+  "logFile": {
+    "directory": ".",
+    "filePattern": "sample.log",
+    "contains": "START",
+    "readExisting": false
+  },
+  "title": "Inspect the station",
+  "requireWwid": true,
+  "tasks": [{"id": "inspect", "instruction": "Inspect the station before continuing."}],
+  "next": "verify",
+  "steps": {
+    "verify": {
+      "title": "Check the result",
+      "tasks": [{"id": "check", "instruction": "Press Confirm to run the sample check."}],
+      "requireWwid": false,
+      "actions": {"afterConfirmation": "sample.py:check"},
+      "next": {"repeat": "start", "done": null},
+      "onError": "retry"
+    },
+    "retry": {
+      "title": "Sample check failed",
+      "tasks": [{"id": "inspect", "instruction": "Check the station before retrying."}],
+      "requireWwid": false,
+      "confirmText": "Retry",
+      "actions": {"afterConfirmation": "sample.py:check"},
+      "next": {"repeat": "start", "done": null},
+      "onError": "retry"
+    }
+  }
+}

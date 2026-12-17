@@ -1,0 +1,39 @@
+import json
+import unittest
+from pathlib import Path
+from tempfile import TemporaryDirectory
+
+from reminder.config import adjacent, read_profile
+
+PROFILES = sorted(Path("machines").glob("*/*.json"))
+
+
+class ConfigTests(unittest.TestCase):
+    def test_real_profiles(self):
+        for file in PROFILES:
+            profile = read_profile(file)
+            self.assertEqual(profile.logFile.pollIntervalMs, 500)
+            self.assertFalse(profile.logFile.readExisting)
+            self.assertTrue(profile.tasks)
+
+    def test_one_file_and_overrides(self):
+        with TemporaryDirectory() as directory:
+            base = Path(directory)
+            with self.assertRaises(ValueError):
+                adjacent(base)
+            path = base / "a.json"
+            data = json.loads(PROFILES[0].read_text())
+            data.update(preview=False, logsDirectory="custom")
+            path.write_text(json.dumps(data))
+            p = read_profile(adjacent(base), demo=True, preview=True)
+            self.assertEqual(p.output(base), base / "custom" / "demo")
+            data["tasks"][0]["checker"] = "old.dll"
+            path.write_text(json.dumps(data))
+            with self.assertRaises(ValueError):
+                read_profile(path)
+            path.write_text("{")
+            with self.assertRaises(ValueError):
+                read_profile(path)
+            (base / "b.json").touch()
+            with self.assertRaises(ValueError):
+                adjacent(base)
