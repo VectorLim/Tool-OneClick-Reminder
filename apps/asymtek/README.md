@@ -61,13 +61,29 @@ Automates operator reminders and Fluidmove UI navigation on Nordson ASYMTEK Spra
 5. **UI-Only AWFC Completion Detection:**
    - Watching `Auto Calibration Results` (`#32770`) appearing and closing is simpler and more reliable than parsing AWFC pass lines from the log (avoids firmware typo variants like `insruction` and multi-die premature triggers).
 
+### Field notes: identifying AWFC in Setup (2026-12-22)
+
+The operator confirmed that `--preview-run` worked on the tool PC with the build that combined Windows accessibility and expanded visual matching. **No OCR installation or manual row selection was needed.** The build did not log which lookup succeeded, so the field test verifies the combined approach, not either method in isolation.
+
+| Observation | What it means |
+|---|---|
+| Return and Setup worked, then `Cannot find Auto Flux Flowrate Calibration` appeared. | Navigation reached the correct page. Check `Setup Scripts` (`30056`) and the Setup list (`1167`), not the Run list (`1052`). |
+| The window dump showed `ListBox text=''` even with 13 visible rows. | That field is the control caption, not the row contents. The style check confirmed owner-drawn rows without `LBS_HASSTRINGS`. Do not treat `LB_GETTEXT` results as strings for this control. |
+| The first visual matcher reported `0 visual matches in 13 visible rows`. | Windows supplied row geometry, not proof that the label pixels matched. The warning did not prove another window covered the list. Offscreen tests reproduced misses by changing only the font or text smoothing. |
+
+**Lookup order matters.** For this custom list, [Windows accessibility](../../automation/accessibility.py) reads the names and screen bounds without depending on typography. A unique name must agree with the native row position. If the provider cannot supply complete labels and bounds, [visual matching](../../automation/visual.py) compares full rows against the control font and common Windows fonts at several sizes and smoothing settings. This fallback is still sensitive to rendering differences. Neither path assumes AWFC is row one, even though it was first in the photo.
+
+If recognition fails again, check the live Setup list before retrying. A **blank capture** means the matcher found no contrasting row detail. **Zero matches with detail** means no complete rendered label matched. Photograph the full warning, including the row height and first three label dimensions, and note whether the session was local or RDP. For multiple matches or a changed row, inspect the list rather than bypassing the guard.
+
+The preview title `DWV / FWM FAILED` is intentional: the synthetic incident has no failure type. Live log matches show `DWV FAILED` or `FWM FAILED` individually. A successful preview does not verify live log detection or the calibration result.
+
 ---
 
 ## Building & Testing
 
 ### Run Unit Tests
 ```powershell
-.\.venv\Scripts\python.exe -m unittest tests.test_asymtek tests.test_config tests.test_popup -v
+.\.venv\Scripts\python.exe -m unittest tests.test_asymtek tests.test_visual tests.test_config tests.test_popup -v
 ```
 
 ### Build & Repack `OneClickReminder-asymtek-win-x86.zip`
