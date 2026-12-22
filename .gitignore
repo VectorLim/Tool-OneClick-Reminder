@@ -1,7 +1,6 @@
-dist/
+apps/*/*.zip
 .build-tools/
 .venv/
-build/
 __pycache__/
 *.py[cod]
 .serena/

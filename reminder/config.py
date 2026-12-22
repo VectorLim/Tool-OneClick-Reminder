@@ -7,6 +7,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Union
 
+from apps import settings
 from reminder.formatting import plain
 
 
@@ -14,7 +15,7 @@ from reminder.formatting import plain
 class LogFile:
     directory: str
     filePattern: str
-    contains: str
+    contains: str = None
     fileRegex: str = None
     selectLatestBy: str = "name"
     pollIntervalMs: int = 500
@@ -22,9 +23,11 @@ class LogFile:
     readExisting: bool = False
 
     def __post_init__(self):
-        for value in (self.directory, self.filePattern, self.contains):
+        for value in (self.directory, self.filePattern):
             require_text(value)
-        if any(c in self.filePattern for c in ("\\", "/", "..")) or re.search(r"[\r\n]", self.contains):
+        if self.contains is not None:
+            require_text(self.contains)
+        if any(c in self.filePattern for c in ("\\", "/", "..")) or re.search(r"[\r\n]", self.contains or ""):
             raise ValueError("Use a filename pattern and single-line contains text.")
         self.selectLatestBy = self.selectLatestBy.lower()
         if self.selectLatestBy not in ("name", "lastwrite"):
@@ -76,9 +79,14 @@ class Profile(Step):
     fontSize: float = 19
     titleFontSize: float = 36
     wwidAutofillMinutes: int = 30
+    app: object = None
 
     def __post_init__(self):
         super().__post_init__()
+        if self.app is not None:
+            self.app.validate(self)
+        elif self.logFile:
+            require_text(self.logFile.contains)
         if not isinstance(self.steps, dict) or {"start", "end"} & self.steps.keys():
             raise ValueError("Use named popups in steps. The names start and end are reserved.")
         self.steps = {name: Step(**data) for name, data in self.steps.items()}
@@ -113,7 +121,7 @@ def read_profile(path, demo=False, preview=False):
     if not isinstance(data, dict) or "logFile" not in data or "trigger" in data:
         raise ValueError("This version requires a logFile profile with manual tasks.")
     try:
-        profile = Profile(logFile=LogFile(**data.pop("logFile")), **data)
+        profile = Profile(logFile=LogFile(**data.pop("logFile")), app=settings(data), **data)
     except TypeError as exc:
         raise ValueError(f"Invalid machine profile: {exc}") from exc
     if profile.demo is None:

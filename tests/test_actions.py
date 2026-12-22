@@ -4,9 +4,10 @@ import unittest
 from datetime import datetime
 from pathlib import Path
 from tempfile import TemporaryDirectory
-from unittest.mock import Mock
+from unittest.mock import Mock, patch
 
-from reminder.__main__ import Application
+from automation import Automation
+from reminder.__main__ import Application, main
 from reminder.workflow import Node, END, run_action
 from reminder.audit import Audit
 from reminder.config import read_profile
@@ -18,7 +19,7 @@ class ActionTests(unittest.TestCase):
         tmp = TemporaryDirectory()
         self.addCleanup(tmp.cleanup)
         self.folder = Path(tmp.name)
-        self.source = next(Path("machines").glob("*/*.json"))
+        self.source = next(Path("apps").glob("*/*.json"))
         self.profile = read_profile(self.source)
         self.audit = Audit(self.folder)
 
@@ -31,6 +32,34 @@ class ActionTests(unittest.TestCase):
             self.profile.demo, self.profile.preview = demo, not demo
             self.assertFalse(app.dispatch_action("afterConfirmation", item))
         app.controller.submit.assert_not_called()
+
+    def test_preview_run_uses_shared_confirmation_without_monitor(self):
+        ui = Mock()
+        ui.redirect.side_effect = lambda guard, record: guard()
+        stop = threading.Event()
+        automation = Automation(self.profile.app, ui)
+        start = automation.workflow(self.audit, stop, preview_run=True)
+        app = Application.__new__(Application)
+        app.preview_run = True
+        app.warning = ""
+        app.incidents = Incidents(self.profile, start)
+        app.dispatch_action = Mock()
+        with patch("reminder.__main__.follow") as monitor:
+            app.handle("started", "")
+        monitor.assert_not_called()
+        item = app.incidents.current
+        app.dispatch_action.assert_called_once_with("onDetection", item)
+        self.assertIs(run_action("afterConfirmation", item, start.action, self.audit, self.profile), END)
+        ui.redirect.assert_called_once()
+        stop.set()
+        with self.assertRaisesRegex(ValueError, "stopping"):
+            start.action(Mock())
+
+    def test_preview_run_rejects_ui_only_mode(self):
+        with patch("sys.argv", ["reminder", "--preview", "--preview-run"]), \
+                patch("reminder.__main__.adjacent", return_value=self.source):
+            with self.assertRaisesRegex(ValueError, "real actions"):
+                main()
 
     def test_failure_logged_without_retry(self):
         handler = Mock(side_effect=RuntimeError("sensitive machine details"))

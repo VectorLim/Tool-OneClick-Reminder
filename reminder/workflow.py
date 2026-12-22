@@ -15,6 +15,10 @@ class Node:
 END = Node("end")
 
 
+class ActionWarning(ValueError):
+    """An operator-safe recovery instruction, never a raw system exception."""
+
+
 def validate(start, profile):
     """Check static links before showing anything, visiting loops only once."""
     seen = set()
@@ -58,7 +62,14 @@ def run_action(event, item, function, audit, profile):
     except (Exception, SystemExit) as exc:
         # A failed click may already have taken effect. Never automatically repeat it.
         error = f"ACTION_FAILED | {record} | {type(exc).__name__}"
+        if isinstance(exc, ActionWarning):
+            audit.write(f"{error} | {exc}", "WARN")
+            raise ValueError(str(exc)) from exc
         audit.write(error, "ERROR")
         raise ValueError(error) from exc
-    audit.write(f"ACTION_DONE | {record} | Next={target.name}")
+    related = ""
+    if item.related and target is END:
+        related = " | CoveredIncidents=" + ",".join(
+            f"{kind}({count})/{key}" for key, (kind, count) in item.related.items())
+    audit.write(f"ACTION_DONE | {record} | Next={target.name}{related}")
     return target

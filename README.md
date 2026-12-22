@@ -1,12 +1,12 @@
 # OneClick Reminder
 
-OneClick Reminder follows a machine log in the signed-in operator's Windows session. The two supplied profiles use the same 32-bit EXE. Each production ZIP in `dist` contains that EXE and one editable JSON file. The app bundles Python and Tk. It needs a writable temporary directory for one-file extraction. Operators do not need to install Python, .NET or PowerShell.
+OneClick Reminder follows a machine log in the signed-in operator's Windows session. The three supplied profiles use the same 32-bit EXE. Each production ZIP inside its folder under `apps` contains that EXE and one editable JSON file. The app bundles Python and Tk. It needs a writable temporary directory for one-file extraction. Operators do not need to install Python, .NET or PowerShell.
 
 ## Install and check
 
 1. Disable the old scheduled task and stop the previous installation before switching. Preserve the machine's edited JSON and daily logs. Extract the chosen ZIP to a clean local folder. Restrict changes to trusted maintainers.
 2. Keep exactly one JSON beside the EXE. Set `logFile.directory` and `filePattern` for the operator account. Use doubled backslashes in JSON. The printer reads `EVENT.DAT`. The feeder reads the newest timestamped `SpecialMaterialManagerAUTOLOG_*.LOG` on the configured share.
-3. From that folder run `OneClickReminder.exe --preview`. Confirm the layout and test an eight-digit ID. Exit preview from the tray before starting production. Explicit JSON booleans for `preview` and `demo` override command-line flags. Leave them null to use flags.
+3. From that folder run `OneClickReminder.exe --preview`. Confirm the layout and test an eight-digit ID if the profile requires one. Exit preview from the tray before starting production. Explicit JSON booleans for `preview` and `demo` override command-line flags. Leave them null to use flags.
 4. Launch `OneClickReminder.exe` and inspect **Monitoring status** from its tray menu. Verify the expected log path, then test an approved machine event. Confirm the matching records appear in the daily log. Restart after editing the JSON.
 5. Run `OneClickReminder.exe --install` as the operator to register or replace the existing per-user task. Verify the task at the next logon. Registration uses Windows' built-in schtasks and whoami utilities and requires task registration permission.
 
@@ -14,6 +14,7 @@ OneClick Reminder follows a machine log in the signed-in operator's Windows sess
 | --- | --- |
 | none | Start monitoring, with one instance per session |
 | `--preview` | Show a sample popup without reading the input log |
+| `--preview-run` | Inject one match without monitoring the log. **Runs real configured actions**, including detection actions before confirmation. Do not combine with preview or demo. |
 | `--demo` | Monitor the configured log with separate test records and a separate instance |
 | `--install` | Register the signed-in operator's logon and hourly checks |
 | `--check` | Launch only if absent, using scheduler launch logging |
@@ -23,9 +24,26 @@ OneClick Reminder follows a machine log in the signed-in operator's Windows sess
 
 For maintenance, disable startup first to prevent a later restart. Use the same mode flags when stopping a test instance. Production hides the tray Exit command. The schedule runs only while the operator is signed in. Installation does not change global Task Scheduler history.
 
+## Asymtek AWFC prototype
+
+Use `OneClickReminder-asymtek-win-x86.zip` for Fluidmove v6.1.3.147.63.11. The [profile](apps/asymtek/asymtek-awfc.json) follows today's local `C:\FmXP\log\YYYYMMDD.log` every 200 ms. It skips existing data at startup and reads a newly created, replaced, truncated or next-day file from its beginning. Keep `filePattern` as `%Y%m%d.log`. The `asymtek` settings replace `logFile.contains` for this profile.
+
+Fluidmove uses [shared Win32 automation](automation/windows.py) through standard-library `ctypes`. It verifies the frame, control, focus and pointer position before clicking.
+
+At startup only, the monitor can recognize a mid-lot Run Window from the recipe, Wet and Use Conveyor controls. Later production state comes from the log in file order. A wet conveyor GO or production conveyor task arms detection. Passthrough recipes, dry or single runs and prompted setup are excluded. Run end or abort disarms future detection while keeping previous matches pending. Hard DWV and FWM failures are grouped by type, with a five-second duplicate window. Automatic pressure-adjustment retries alone do not trigger a reminder.
+
+1. Drag the reminder's red banner aside if needed. Manually dismiss the Fluidmove error and press Confirm. If a dialog is still blocking navigation, the reminder returns with an instruction. If a new run has started, wait until it ends before confirming again.
+2. Keep the desktop unlocked and the pointer clear. Before locating a click target, OneClick restores minimized Fluidmove windows and requests foreground focus. If Windows denies focus, a modal dialog blocks navigation or another window covers the target, OneClick stops rather than clicking through it. From Run it clicks Return (1797) and waits up to five seconds for Production. It skips Return if already there.
+3. With `asymtek.click_setup_in_production_window` set to `true`, OneClick opens Setup (1241) unless already open and verifies both Setup controls within two seconds. Set it to `false` to stop on Production. A failed redirect requires another deliberate confirmation. Inspect the screen first.
+4. With `auto_start_awfc` enabled, OneClick double-clicks Auto Flux Flowrate Calibration; otherwise start it manually. With `return_to_run_after_awfc` enabled, OneClick waits for the results dialog to appear and close before returning to Run. It never clicks Stop or Go. Verify calibration separately before resuming production.
+
+With Setup navigation enabled, one Confirm covers all DWV and FWM reminders already pending. OneClick verifies the Setup list and Setup Scripts button before clearing the queue. If both are already visible on Production, it skips the Setup button. The daily log lists the additional failures under `CoveredIncidents`. A blocked or failed redirect keeps the reminders pending. New failures arriving after Confirm require their own acknowledgement. Production-only mode leaves queued reminders separate.
+
+For offline testing, point a copy of the profile at a temporary directory, launch `--demo` and append a wet conveyor GO, a hard failure and a run end to today's log after Listening appears. Verify one reminder and no machine clicks. Before deployment, qualify the packaged EXE on a safe Windows 7 test station with an actual error dialog, both starting windows, local and RDP displays, and Setup enabled and disabled.
+
 ## Configure a popup
 
-Use the supplied profiles under `machines` as templates. The smallest profile needs the heading, the instruction and the log to watch.
+Use the supplied profiles under `apps` as templates. The smallest profile needs the heading, the instruction and the log to watch.
 
 ```json
 {
@@ -39,7 +57,7 @@ Use the supplied profiles under `machines` as templates. The smallest profile ne
 }
 ```
 
-This shows a single Confirm button. Add `"requireWwid": true` to show the WWID field. Both production profiles explicitly enable it. Each popup defaults independently to false. To require multiple checks, supply a list of strings for `instruction`. Each gets a checkbox and a one-based position in the audit record.
+This shows a single Confirm button. Add `"requireWwid": true` to show the WWID field. The printer and feeder profiles explicitly enable it. Each popup defaults independently to false. To require multiple checks, supply a list of strings for `instruction`. Each gets a checkbox and a one-based position in the audit record.
 
 **Migrating an old profile** — replace the old task objects with `instruction` text or a list of strings. Remove task IDs, `confirmText`, `actions`, `next` and `onError`. The application no longer loads Python files beside the EXE.
 
@@ -70,7 +88,17 @@ A matching line creates an incident. More matches for the same pending group inc
 
 Each [Node](reminder/workflow.py) names a popup. The root JSON supplies the text for `start`. Other names refer to entries in `steps`. The terminal `END` closes the chain. The app shows the next pending incident afterward.
 
-Define links in Python and select the starting node by JSON filename in `workflow()` in [the application entry point](reminder/__main__.py). Rebuild after changing Python. For example, with a compiled function named `verify_station`:
+Keep machine-specific Python beside its JSON in `apps/<machine>/`. The [Asymtek app](apps/asymtek/__init__.py) owns its settings, detection, grouping and AWFC decisions. Printer and feeder need only their JSON profiles.
+
+For a new automated app, subclass [Automation](automation/__init__.py) in its detector, implement `start()` and `match(line)`, and pass settings and a UI adapter to the base constructor. The default confirmation calls `ui.redirect(guard, record)`. Call `guard()` before navigation and each click. Override `check_ready()` for machine interlocks or `on_confirm()` for additional steps. The shared workflow handles audit records, retry on confirmation failure and the fresh-log check. `--preview-run` uses the same match and action handlers with synthetic `Line` and `Path` values, skipping only the log monitor and fresh-poll wait. No app-specific flag handling is needed.
+
+For Win32 controls, subclass [Navigation](automation/windows.py) as in [Fluidmove](apps/asymtek/fluidmove.py). Define the application title, page markers, modal warning and allowed button routes; keep machine-specific control ID validation in the app.
+
+For owner-drawn ListBoxes without stored strings, `double_click_item` first queries [Windows accessibility](automation/accessibility.py) for row names and bounds. This lookup is independent of fonts and requires no OCR or additional software. If the control cannot expose complete labels and locations, [visual label matching](automation/visual.py) reads only the visible list client area in memory. It requires a unique full-row match and never saves or uploads pixels. Unsupported fonts, clipped rows or covered labels can prevent visual recognition.
+
+Register compiled settings or filename-based workflows in [apps/__init__.py](apps/__init__.py). The shared `reminder/` package handles log I/O, popup rendering, incident queues, action execution and auditing. Rebuild after changing Python. The EXE includes registered Python modules, so only the EXE and the chosen JSON go into the ZIP.
+
+For example, with a compiled function named `verify_station`:
 
 ```python
 retry = Node("retry", action=verify_station, next=END)
@@ -102,6 +130,6 @@ uv pip install --python .\.venv\Scripts\python.exe -r requirements-build.txt
 .\.venv\Scripts\python.exe -B -m unittest discover -s tests -v
 ```
 
-Run `build.py` without arguments for the interactive picker, or use `--profile screen-printer` for one package. Each machine has its own folder under `machines`. Tests use temporary files and briefly display test windows. Build all packages before the release tests.
+Run `build.py` without arguments for the interactive picker, or use `--profile screen-printer` for one package. Each machine has its own folder under `apps`, and `build.py` writes each packaged ZIP directly into that folder. Tests use temporary files and briefly display test windows. Build all packages before the release tests.
 
 Windows 7 SP1 x86 is a compatibility target. Python 3.8 is end-of-life, and PyInstaller 4.10 does not officially support Windows 7. Qualify the exact machine image, including KB2533623 or its replacement, Universal C Runtime, temporary extraction permissions, interactive scheduling, display scaling, local or network file locks and the actual machine writer. Test any machine-control code separately on a safe test station before release.

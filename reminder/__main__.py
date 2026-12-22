@@ -10,8 +10,8 @@ from pathlib import Path
 from tkinter import messagebox
 
 from reminder import windows
-from reminder.workflow import END, Node, run_action
-from examples.chain import sample
+from reminder.workflow import END, run_action
+from apps import workflow
 from reminder.audit import Audit
 from reminder.config import adjacent, read_profile
 from reminder.incidents import DEBUG, Incidents
@@ -20,27 +20,25 @@ from reminder.popup import Popup
 from reminder.tray import Tray
 
 
-def workflow(filename):
-    if filename == "checklist.json":
-        return sample.start_node()
-    return Node("start", END)
-
-
 class Application:
-    def __init__(self, root, name, profile, audit, startup, start):
+    def __init__(self, root, name, profile, audit, startup, start, preview_run=False):
         self.root, self.profile, self.audit = root, profile, audit
+        self.preview_run = preview_run
         self.controller = ThreadPoolExecutor(max_workers=1, thread_name_prefix="machine")
         self.events = queue.Queue(512)
         self.controls = queue.SimpleQueue()
         self.jobs = queue.Queue()
         self.stop = threading.Event()
+        self.detector = profile.app.detector() if profile.app else None
+        if self.detector:
+            start = self.detector.workflow(audit, self.stop, preview_run=preview_run)
         self.closing = False
         self.status = "Starting"
         self.warning = ""
         self.incidents = Incidents(profile, start)
         self.popup = Popup(root, self.incidents, self.confirm)
         self.tray = Tray(name, lambda kind, value=None: self.controls.put((kind, value)),
-                         profile.demo or profile.preview)
+                         profile.demo or profile.preview or preview_run)
         threading.Thread(target=self.writer, daemon=True).start()
         self.jobs.put(("started", audit.start, (startup,)))
         root.after(20, self.tick)
@@ -67,6 +65,9 @@ class Application:
         function = item.node.on_detection if event == "onDetection" else item.node.action
         if function is None:
             return False
+        if event == "afterConfirmation":
+            item.resolved = True
+            self.popup.sync()
         self.controller.submit(self.run_action, event, item, function)
         return True
 
@@ -91,26 +92,35 @@ class Application:
         args = self.incidents.begin(wwid, checked)
         self.jobs.put(("saved", self.audit.finish, args))
 
+    def match(self, fields, number, when):
+        item = self.incidents.receive(fields, number, when)
+        self.dispatch_action("onDetection", item)
+
     def handle(self, kind, value):
         current = self.incidents.current
         if kind == "started":
             self.warning = value or self.warning
-            if self.profile.preview:
+            if self.preview_run:
+                self.status = "Preview Run"
+                self.match({"Line": self.status, "Path": self.status}, 1, datetime.now(timezone.utc))
+            elif self.profile.preview:
                 self.status = "Preview"
                 self.incidents.receive({"Line": "Preview", "Path": "Preview"}, 1, datetime.now(timezone.utc))
             else:
                 threading.Thread(target=follow, daemon=True,
-                                 args=(self.profile.logFile, self.send, self.stop)).start()
+                                 args=(self.profile.logFile, self.send, self.stop, self.detector)).start()
         elif kind == "match":
-            item = self.incidents.receive(*value)
-            self.dispatch_action("onDetection", item)
+            self.match(*value)
         elif kind == "action":
             event, item, target, error = value
             if error:
                 self.warning = error
                 self.popup.error.configure(text=error)
             if event == "afterConfirmation" and item is current:
-                self.incidents.advance((item.node.on_error or END) if error else target)
+                self.incidents.advance((item.node.on_error or END) if error else target,
+                                       action_succeeded=not error)
+                if error and item.node.on_error:
+                    self.incidents.current.warning = error
                 if error and not item.node.on_error:
                     messagebox.showerror("Machine action failed", error)
         elif kind == "status":
@@ -165,6 +175,8 @@ def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("--demo", action="store_true")
     parser.add_argument("--preview", action="store_true")
+    parser.add_argument("--preview-run", action="store_true",
+                        help="Simulate one log match and run real configured actions without monitoring.")
     commands = parser.add_mutually_exclusive_group()
     for action in ("install", "disable", "check", "stop", "kill"):
         commands.add_argument("--" + action, action="store_true")
@@ -175,6 +187,8 @@ def main():
     base = Path(sys.executable).parent if getattr(sys, "frozen", False) else Path.cwd()
     path = adjacent(base)
     profile = read_profile(path, args.demo, args.preview)
+    if args.preview_run and (args.demo or args.preview or profile.demo or profile.preview):
+        raise ValueError("--preview-run runs real actions and cannot be combined with demo or preview.")
     audit = Audit(profile.output(base))
     name = windows.instance_name(profile.demo)
     if args.install:
@@ -188,12 +202,13 @@ def main():
         return
     try:
         start = workflow(path.name)
-        mode = "demo" if profile.demo else "preview" if profile.preview else "production"
+        mode = ("preview-run" if args.preview_run else "demo" if profile.demo
+                else "preview" if profile.preview else "production")
         launch = "scheduler" if args.check else "manual"
         startup = f"Started ({mode}, launch={launch}, workflows=1, config={path})"
         root = tk.Tk()
         root.withdraw()
-        app = Application(root, name, profile, audit, startup, start)
+        app = Application(root, name, profile, audit, startup, start, preview_run=args.preview_run)
         try:
             root.mainloop()
         finally:

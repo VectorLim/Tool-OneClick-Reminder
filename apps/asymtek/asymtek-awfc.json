@@ -1,0 +1,39 @@
+{
+  "title": "DWV / FWM FAILED",
+  "instruction": "Perform <b>Auto Flux Flowrate Calibration (AWFC)</b> before resuming production.<br>press <b>Confirm</b> to continue.",
+  "requireWwid": false,
+  "logFile": {
+    "directory": "C:\\FmXP\\log",
+    "filePattern": "%Y%m%d.log",
+    "pollIntervalMs": 200,
+    "encoding": "ascii",
+    "readExisting": false
+  },
+  "asymtek": {
+    "ignoredPrograms": ["PASSTHRU"],
+    "dedupCooldownSeconds": 5,
+    "dwvFailRegexes": [
+      "Fluidmove Errors,The specified target dispense weight range has been exceeded\\.",
+      "Fluidmove Errors,.*(?:dispense weight|weight verification|range limit).*exceeded",
+      "Dispense Weight Verification.*\\bFAIL(?:ED)?\\b"
+    ],
+    "fwmFailRegexes": [
+      "Flux Flowrate Calibration,The unit weight calibration for coat grid inst?ruction \\d+ failed\\.",
+      "Flux Flowrate Calibration,The calculated fluid pressure of [+-]?\\d+(?:\\.\\d+)? psi exceeds the specified acceptable range"
+    ],
+    "click_setup_in_production_window": true,
+    "auto_start_awfc": true,
+    "return_to_run_after_awfc": true,
+    "controlIds": {
+      "runProgram": 1310,
+      "wet": 1354,
+      "useConveyor": 1356,
+      "return": 1797,
+      "setup": 1241,
+      "setupList": 1167,
+      "setupScripts": 30056,
+      "run": 1239,
+      "runProduction": 1228
+    }
+  }
+}

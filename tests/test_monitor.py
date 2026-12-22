@@ -60,7 +60,7 @@ class MonitorTests(unittest.TestCase):
         self.assertEqual(self.matches, ["Screen unloaded"])
 
     def test_feeder_rotation(self):
-        cfg = read_profile(next(Path("machines/special-material-manager").glob("*.json"))).logFile
+        cfg = read_profile(next(Path("apps/special-material-manager").glob("*.json"))).logFile
         cfg.directory = str(self.folder)
         self.reader = Reader(cfg)
         for name in ("20261216120000", "bad", "20261216120100"):

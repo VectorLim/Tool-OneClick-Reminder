@@ -31,6 +31,8 @@ class Incident:
     logged: bool = False
     shown: datetime = None
     started: float = None
+    warning: str = ""
+    related: dict = field(default_factory=dict)
 
     @property
     def step(self):
@@ -65,10 +67,12 @@ class Incidents:
     def step(self):
         return self.profile.step(self.current.step) if self.current else self.profile
 
-    def advance(self, target):
+    def advance(self, target, action_succeeded=False):
         previous = self.pending.pop(0)
+        if action_succeeded and target is END and previous.related:
+            self.pending[:] = [item for item in self.pending if item.key not in previous.related]
         if target is not END:
-            title = plain(self.profile.step(target.name).title)
+            title = previous.title if target is previous.node else plain(self.profile.step(target.name).title)
             self.pending.insert(0, Incident(title, previous.number, previous.when,
                                             previous.correlation, previous.path, previous.line,
                                             node=target, chain=previous.chain))
@@ -79,14 +83,16 @@ class Incidents:
 
     def receive(self, fields, number, when):
         field = self.profile.correlationField
-        correlation = fields.get(field) if field else None
+        correlation = fields.get(field or "Correlation")
         if field and not correlation:
             return
         for incident in self.pending:
-            if not incident.saving and incident.correlation == correlation:
+            if (not incident.saving and incident.correlation == correlation
+                    and not (self.current.saving and incident.key in self.current.related)):
                 incident.count += 1
                 return
-        item = Incident(self.title, number, when, correlation,
+        title = fields.get("Title", self.title)
+        item = Incident(title, number, when, correlation,
                         fields.get("Path", ""), fields.get("Line", ""), node=self.start)
         item.chain = item.key
         self.pending.append(item)
@@ -110,6 +116,9 @@ class Incidents:
             raise ValueError("Complete the checklist and enter an eight-digit WWID.")
         item = self.current
         item.saving = True
+        # Freeze the group at Confirm. Later arrivals need their own acknowledgement.
+        if self.profile.app and not self.profile.demo and not self.profile.preview and wwid != DEBUG:
+            item.related = self.profile.app.related(item, self.pending[1:])
         tasks = {str(i + 1): "manual" if len(self.step.instructions) == 1 or i in checked
                  else "pending" for i in range(len(self.step.instructions))}
         action, operator = ("DISMISSED", "DEBUG") if wwid == DEBUG else ("RESOLVED", wwid or "NONE")

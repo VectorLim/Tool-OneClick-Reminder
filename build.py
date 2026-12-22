@@ -5,6 +5,7 @@ import struct
 import subprocess
 import sys
 from pathlib import Path
+from tempfile import TemporaryDirectory
 from zipfile import ZipFile, ZIP_DEFLATED
 
 from reminder.config import read_profile
@@ -14,7 +15,7 @@ EXE = "OneClickReminder.exe"
 
 
 def select(args):
-    paths = sorted((ROOT / "machines").glob("*/*.json"))
+    paths = sorted((ROOT / "apps").glob("*/*.json"))
     if args.all:
         return paths
     if args.profile:
@@ -43,6 +44,19 @@ def package(exe, profile, output):
     print(target)
 
 
+def ucrt_args():
+    kits = Path(os.environ.get("ProgramFiles(x86)", r"C:\Program Files (x86)")) / "Windows Kits" / "10" / "Redist"
+    if kits.is_dir():
+        for candidate in sorted(kits.glob("**/ucrt/DLLs/x86"), reverse=True):
+            if (candidate / "api-ms-win-crt-utility-l1-1-0.dll").is_file():
+                return ["--paths", str(candidate)]
+    downlevel = Path(os.environ.get("SystemRoot", r"C:\Windows")) / "SysWOW64" / "downlevel"
+    args = []
+    for dll in sorted(downlevel.glob("api-ms-win-crt-*.dll")):
+        args.extend(["--add-binary", f"{dll};."])
+    return args
+
+
 def main():
     parser = argparse.ArgumentParser()
     group = parser.add_mutually_exclusive_group()
@@ -57,12 +71,19 @@ def main():
         raise SystemExit("Each machine needs its own folder for --all.")
     for profile in profiles:
         read_profile(profile)
-    subprocess.run([sys.executable, "-m", "PyInstaller", "--noconfirm", "--onefile",
-                    "--windowed", "--noupx", "--name", "OneClickReminder", "--paths", str(ROOT),
-                    "--specpath", "build", "--distpath", "build", "--workpath", "build/work",
-                    "reminder/__main__.py"], cwd=ROOT, check=True)
-    for profile in profiles:
-        package(ROOT / "build" / EXE, profile, ROOT / "dist")
+    with TemporaryDirectory() as tmp:
+        work = Path(tmp)
+        subprocess.run([sys.executable, "-m", "PyInstaller", "--noconfirm", "--onefile",
+                        "--exclude-module", "comtypes",
+                        "--exclude-module", "pywinauto",
+                        "--exclude-module", "win32com",
+                        "--exclude-module", "pythoncom",
+                        *ucrt_args(),
+                        "--windowed", "--noupx", "--name", "OneClickReminder", "--paths", str(ROOT),
+                        "--specpath", str(work), "--distpath", str(work), "--workpath", str(work / "work"),
+                        "reminder/__main__.py"], cwd=ROOT, check=True)
+        for profile in profiles:
+            package(work / EXE, profile, profile.parent)
 
 
 if __name__ == "__main__":

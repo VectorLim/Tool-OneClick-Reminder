@@ -15,7 +15,7 @@ class PackageTests(unittest.TestCase):
             base = Path(tmp)
             exe = base / EXE
             exe.write_bytes(b"sample")
-            profile = next(Path("machines").glob("*/*.json"))
+            profile = next(Path("apps").glob("*/*.json"))
             package(exe, profile, base)
             with ZipFile(next(base.glob("*.zip"))) as archive:
                 self.assertEqual(archive.namelist(), [EXE, profile.name])
@@ -31,13 +31,19 @@ class PackageTests(unittest.TestCase):
         self.assertIsNotNone(xml.find(".//{*}LogonTrigger"))
 
     def test_built_releases(self):
-        if not Path("build", EXE).exists():
+        profiles = sorted(Path("apps").glob("*/*.json"))
+        archives = [p.parent / f"OneClickReminder-{p.parent.name}-win-x86.zip" for p in profiles]
+        if not any(z.exists() for z in archives):
             self.skipTest("Run build.py --all to check built ZIPs.")
-        exe = Path("build", EXE).read_bytes()
-        offset = struct.unpack_from("<I", exe, 60)[0]
-        self.assertEqual(exe[offset:offset+6], b"PE\0\0\x4c\x01")
-        for profile in Path("machines").glob("*/*.json"):
-            with ZipFile(Path("dist") / f"OneClickReminder-{profile.parent.name}-win-x86.zip") as archive:
+        exe = None
+        for profile, target in zip(profiles, archives):
+            with ZipFile(target) as archive:
                 self.assertEqual(archive.namelist(), [EXE, profile.name])
-                self.assertEqual(archive.read(EXE), exe)
+                binary = archive.read(EXE)
+                if exe is None:
+                    exe = binary
+                    offset = struct.unpack_from("<I", exe, 60)[0]
+                    self.assertEqual(exe[offset:offset+6], b"PE\0\0\x4c\x01")
+                else:
+                    self.assertEqual(binary, exe)
                 self.assertEqual(archive.read(profile.name), profile.read_bytes())

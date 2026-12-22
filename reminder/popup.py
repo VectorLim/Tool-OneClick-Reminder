@@ -58,6 +58,9 @@ class Popup:
         self.banner = tk.Canvas(w, bg=self.red, height=80, highlightthickness=0)
         self.banner.pack(fill="x")
         self.banner.bind("<Configure>", self.draw_banner)
+        if p.app and p.app.draggable:
+            self.banner.bind("<Button-1>", self.start_drag)
+            self.banner.bind("<B1-Motion>", self.move)
         self.stack = []
         self.checks = {}
         self.auto = False
@@ -103,6 +106,17 @@ class Popup:
         else:
             self.bar.pack_forget()
 
+    def start_drag(self, event):
+        self.drag = (event.x_root - self.window.winfo_x(), event.y_root - self.window.winfo_y())
+
+    def move(self, event):
+        area = work_area()
+        x = max(area.left - self.window.winfo_width() + 100, min(area.right - 100, event.x_root - self.drag[0]))
+        y = max(area.top, min(area.bottom - 60, event.y_root - self.drag[1]))
+        self.window.geometry(f"+{x}+{y}")
+        self.geometry = (*self.geometry[:2], x, y)
+        self.update_stack()
+
     def draw_banner(self, event=None):
         banner = self.banner
         banner.delete("all")
@@ -126,7 +140,8 @@ class Popup:
         self.banner.configure(height=round(height * .17))
         step = self.queue.step
         font_scale = scale * 4 / 3
-        self.title.render(step.title, p.fontFamily, p.titleFontSize, font_scale, bold=True)
+        title = self.active.title if p.app else step.title
+        self.title.render(title, p.fontFamily, p.titleFontSize, font_scale, bold=True)
         self.title.pack_configure(padx=round(width * .045), pady=(0, round(height * .025)))
         self.timestamp.configure(font=("Consolas", -small, "bold"),
                                  text=f"Time    : {self.active.when.astimezone():%Y-%m-%d %H:%M:%S}")
@@ -209,7 +224,7 @@ class Popup:
             self.update_stack()
             return False
         self.active = self.queue.current
-        self.error.configure(text="")
+        self.error.configure(text=self.active.warning if self.active else "")
         if not self.active:
             self.auto = False
             self.window.withdraw()

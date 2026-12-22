@@ -51,7 +51,7 @@ class PopupTests(unittest.TestCase):
 
     def test_manual_confirmation_and_expiry(self):
         root = self.root
-        for path in Path("machines").glob("*/*.json"):
+        for path in Path("apps").glob("*/*.json"):
             q = Incidents(read_profile(path))
             calls = []
             popup = Popup(root, q, lambda code, tasks: calls.append(code))
@@ -59,6 +59,12 @@ class PopupTests(unittest.TestCase):
             popup.sync()
             root.update()
             self.assertTrue(popup.window.attributes("-topmost"))
+            if path.parent.name == "asymtek":
+                self.assertFalse(popup.entry.winfo_ismapped())
+                popup.button.invoke()
+                self.assertEqual(calls, [""])
+                popup.window.withdraw()
+                continue
             self.assertTrue(popup.entry.winfo_ismapped())
             popup.entry.insert(0, "0012345")
             popup.entry.insert("end", "A")

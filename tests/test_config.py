@@ -5,16 +5,28 @@ from tempfile import TemporaryDirectory
 
 from reminder.config import adjacent, read_profile
 
-PROFILES = sorted(Path("machines").glob("*/*.json"))
+PROFILES = sorted(Path("apps").glob("*/*.json"))
 
 
 class ConfigTests(unittest.TestCase):
     def test_real_profiles(self):
         for file in PROFILES:
             profile = read_profile(file)
-            self.assertEqual(profile.logFile.pollIntervalMs, 500)
+            self.assertEqual(profile.logFile.pollIntervalMs, 200 if file.parent.name == "asymtek" else 500)
             self.assertFalse(profile.logFile.readExisting)
             self.assertTrue(profile.instructions)
+
+    def test_compiled_app_settings_follow_json_not_folder(self):
+        from apps.asymtek import Settings
+        with TemporaryDirectory() as directory:
+            path = Path(directory) / "machine.json"
+            for source in PROFILES:
+                path.write_bytes(source.read_bytes())
+                profile = read_profile(path)
+                if source.parent.name == "asymtek":
+                    self.assertIsInstance(profile.app, Settings)
+                else:
+                    self.assertIsNone(profile.app)
 
     def test_one_file_and_overrides(self):
         with TemporaryDirectory() as directory:

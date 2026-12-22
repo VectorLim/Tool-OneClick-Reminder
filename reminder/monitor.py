@@ -27,8 +27,10 @@ def shared_reader(path):
 
 
 class Reader:
-    def __init__(self, config):
+    def __init__(self, config, detector=None):
         self.cfg = config
+        self.detector = detector
+        self.startup = True
         self.path = self.identity = None
         self.reset()
 
@@ -39,6 +41,8 @@ class Reader:
 
     def latest(self):
         cfg = self.cfg
+        if self.detector:
+            return Path(cfg.directory) / datetime.now().strftime(cfg.filePattern)
         best = None
         with os.scandir(cfg.directory) as entries:
             for entry in entries:
@@ -56,6 +60,18 @@ class Reader:
 
     def poll(self, emit):
         path = self.latest()
+        if self.detector and self.startup:
+            # Snapshot EOF before inspecting the UI. A file created later starts at zero.
+            try:
+                with shared_reader(path) as stream:
+                    stat = os.fstat(stream.fileno())
+                    self.path = path
+                    self.identity = (path, stat.st_dev, stat.st_ino, stat.st_ctime_ns)
+                    self.offset = stat.st_size
+            except FileNotFoundError:
+                pass
+            self.startup = False
+            self.detector.start()
         with shared_reader(path) as stream:
             stat = os.fstat(stream.fileno())
             identity = (path, stat.st_dev, stat.st_ino, stat.st_ctime_ns)
@@ -63,7 +79,7 @@ class Reader:
                 first = self.identity is None
                 self.reset()
                 self.path, self.identity = path, identity
-                if first and not self.cfg.readExisting:
+                if first and not self.detector and not self.cfg.readExisting:
                     self.offset = stat.st_size
                     return
             stream.seek(self.offset)
@@ -84,17 +100,28 @@ class Reader:
                 for line in lines:
                     self.number += 1
                     line = line.rstrip("\r")
-                    if self.cfg.contains.casefold() in line.casefold():
-                        emit({"Path": str(path), "Line": line}, self.number, datetime.now(timezone.utc))
+                    fields = {"Path": str(path), "Line": line}
+                    if self.detector:
+                        match = self.detector.match(line)
+                        if not match:
+                            continue
+                        fields.update(match)
+                    elif self.cfg.contains.casefold() not in line.casefold():
+                        continue
+                    emit(fields, self.number, datetime.now(timezone.utc))
 
 
-def follow(config, send, stop):
-    reader = Reader(config)
+def follow(config, send, stop, detector=None):
+    reader = Reader(config, detector)
     previous = None
     while not stop.is_set():
         try:
             matches = []
+            if detector:
+                detector.caught_up.clear()
             reader.poll(lambda *args: matches.append(args))
+            if detector and not reader.partial and reader.offset == reader.path.stat().st_size:
+                detector.caught_up.set()
             status = f"Listening to {reader.path}"
         except (OSError, ValueError) as exc:
             status = f"Retrying {config.directory} — {exc}"

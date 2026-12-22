@@ -4,3 +4,7 @@ setuptools==65.5.1
 altgraph==0.17.4
 pefile==2023.2.7
 pywin32-ctypes==0.2.2
+pywinauto==0.6.8
+pywin32==305
+comtypes==1.4.10
+six==1.17.0
