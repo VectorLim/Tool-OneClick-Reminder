@@ -1,5 +1,5 @@
 {
-  "title": "DWV / FWM FAILED",
+  "title": "{Failure|DWV / FWM} FAILED",
   "instruction": "Perform <b>Auto Flux Flowrate Calibration (AWFC)</b> before resuming production.<br>press <b>Confirm</b> to continue.",
   "requireWwid": false,
   "logFile": {

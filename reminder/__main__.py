@@ -178,7 +178,9 @@ def main():
     parser.add_argument("--preview-run", action="store_true",
                         help="Simulate one log match and run real configured actions without monitoring.")
     commands = parser.add_mutually_exclusive_group()
-    for action in ("install", "disable", "check", "stop", "kill"):
+    commands.add_argument("--install", nargs="?", type=int, const=windows.DEFAULT_CHECK_MINUTES,
+                          metavar="MINUTES", help="Register logon and periodic checks (default: %(const)s minutes).")
+    for action in ("disable", "check", "stop", "kill"):
         commands.add_argument("--" + action, action="store_true")
     args = parser.parse_args()
     if args.disable:
@@ -191,8 +193,8 @@ def main():
         raise ValueError("--preview-run runs real actions and cannot be combined with demo or preview.")
     audit = Audit(profile.output(base))
     name = windows.instance_name(profile.demo)
-    if args.install:
-        windows.schedule(True)
+    if args.install is not None:
+        windows.schedule(True, args.install)
         return
     if args.stop or args.kill:
         windows.stop_instance(name, args.kill, audit)

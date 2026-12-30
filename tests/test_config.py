@@ -12,6 +12,7 @@ class ConfigTests(unittest.TestCase):
     def test_real_profiles(self):
         for file in PROFILES:
             profile = read_profile(file)
+            self.assertEqual(profile.output(file.parent), file.parent)
             self.assertEqual(profile.logFile.pollIntervalMs, 200 if file.parent.name == "asymtek" else 500)
             self.assertFalse(profile.logFile.readExisting)
             self.assertTrue(profile.instructions)

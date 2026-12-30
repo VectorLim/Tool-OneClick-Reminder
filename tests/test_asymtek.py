@@ -145,6 +145,7 @@ class DetectionTests(unittest.TestCase):
                 read_profile(self.path)
 
     def test_live_reader_to_popup_manual_dismiss_and_retry(self):
+        self.profile.instructions = ["Calibrate after <b>{Failure}</b>."]
         root = tk.Tk()
         root.withdraw()
         self.addCleanup(root.destroy)
@@ -171,10 +172,12 @@ class DetectionTests(unittest.TestCase):
                 wait(lambda: app.popup.window.winfo_ismapped() and len(app.incidents.pending) == 2)
                 queued = app.incidents.pending[1]
                 self.assertEqual(app.popup.active.title, "DWV FAILED")
+                self.assertEqual(app.popup.rows[0][1].text.get("1.0", "end-1c"), "Calibrate after DWV.")
                 ui.redirect.assert_not_called()
                 app.popup.button.invoke()
                 wait(lambda: app.popup.error["text"] == MODAL and app.popup.window.winfo_ismapped())
                 self.assertEqual(app.popup.active.title, "DWV FAILED")
+                self.assertEqual(app.popup.rows[0][1].text.get("1.0", "end-1c"), "Calibrate after DWV.")
                 self.assertEqual(ui.redirect.call_count, 1)
                 self.assertIs(app.incidents.pending[1], queued)
                 app.popup.button.invoke()
@@ -216,6 +219,7 @@ class DetectionTests(unittest.TestCase):
                               workflow(PROFILE.name), preview_run=True)
             try:
                 wait(lambda: app.popup.window.winfo_ismapped())
+                self.assertEqual(app.popup.title.text.get("1.0", "end-1c"), "DWV / FWM FAILED")
                 app.popup.button.invoke()
                 wait(lambda: not app.incidents.pending and ui.return_to_run.called)
                 ui.redirect.assert_called_once()

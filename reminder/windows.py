@@ -16,6 +16,7 @@ kernel.CreateMutexW.restype = wt.HANDLE
 kernel.OpenProcess.restype = wt.HANDLE
 user.FindWindowW.restype = wt.HWND
 STOP = 0x8001
+DEFAULT_CHECK_MINUTES = 30
 
 
 def checked(result):
@@ -65,13 +66,15 @@ def stop_instance(name, force, audit):
         kernel.CloseHandle(process)
 
 
-def task_xml(exe, sid):
-    start = (datetime.now() + timedelta(hours=1)).isoformat(timespec="seconds")
+def task_xml(exe, sid, minutes=DEFAULT_CHECK_MINUTES):
+    if not 1 <= minutes <= 44640:
+        raise ValueError("Check interval must be between 1 minute and 31 days (44640 minutes).")
+    start = (datetime.now() + timedelta(minutes=minutes)).isoformat(timespec="seconds")
     return f"""<?xml version="1.0" encoding="UTF-16"?>
 <Task version="1.2" xmlns="http://schemas.microsoft.com/windows/2004/02/mit/task">
   <Triggers>
     <LogonTrigger><UserId>{sid}</UserId></LogonTrigger>
-    <TimeTrigger><Repetition><Interval>PT1H</Interval></Repetition>
+    <TimeTrigger><Repetition><Interval>PT{minutes}M</Interval></Repetition>
       <StartBoundary>{start}</StartBoundary></TimeTrigger>
   </Triggers>
   <Principals><Principal id="Operator"><UserId>{sid}</UserId>
@@ -88,7 +91,7 @@ def task_xml(exe, sid):
 </Task>"""
 
 
-def schedule(install):
+def schedule(install, minutes=DEFAULT_CHECK_MINUTES):
     if not getattr(sys, "frozen", False):
         raise RuntimeError("Use the packaged EXE for scheduling.")
     system = Path(os.environ["SystemRoot"]) / "System32"
@@ -107,7 +110,7 @@ def schedule(install):
         return
     with tempfile.TemporaryDirectory() as directory:
         xml = Path(directory) / "task.xml"
-        xml.write_text(task_xml(Path(sys.executable), sid), encoding="utf-16")
+        xml.write_text(task_xml(Path(sys.executable), sid, minutes), encoding="utf-16")
         run("schtasks.exe", "/Create", "/TN", name, "/XML", str(xml), "/F")
 
 

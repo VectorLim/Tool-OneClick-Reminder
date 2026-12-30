@@ -23,11 +23,11 @@ class RichText(tk.Frame):
             if pixels and pixels != self.winfo_reqheight():
                 self.configure(height=pixels)
 
-    def render(self, value, family, size, scale, bold=False):
+    def render(self, value, family, size, scale, bold=False, fields=None):
         widget = self.text
         widget.configure(state="normal", font=(family, -max(1, round(size * scale))))
         widget.delete("1.0", "end")
-        for index, (part, points, styles) in enumerate(runs(value, size, bold)):
+        for index, (part, points, styles) in enumerate(runs(value, size, bold, fields)):
             tag = f"run{index}"
             font = (family, -max(1, round(points * scale)), " ".join(sorted(styles)))
             widget.tag_configure(tag, font=font, justify="center")
@@ -140,8 +140,8 @@ class Popup:
         self.banner.configure(height=round(height * .17))
         step = self.queue.step
         font_scale = scale * 4 / 3
-        title = self.active.title if p.app else step.title
-        self.title.render(title, p.fontFamily, p.titleFontSize, font_scale, bold=True)
+        self.title.render(step.title, p.fontFamily, p.titleFontSize, font_scale,
+                          bold=True, fields=self.active.fields)
         self.title.pack_configure(padx=round(width * .045), pady=(0, round(height * .025)))
         self.timestamp.configure(font=("Consolas", -small, "bold"),
                                  text=f"Time    : {self.active.when.astimezone():%Y-%m-%d %H:%M:%S}")
@@ -149,7 +149,7 @@ class Popup:
         for (row, label), text in zip(self.rows, step.instructions):
             row.pack_configure(padx=round(width * .084))
             label.pack_configure(padx=round(width * .035), pady=round(height * .025))
-            label.render(text, p.fontFamily, p.fontSize, font_scale)
+            label.render(text, p.fontFamily, p.fontSize, font_scale, fields=self.active.fields)
         if step.requireWwid:
             self.instruction.pack_configure(padx=round(width * .07))
             self.instruction.render(step.wwidInstruction, p.fontFamily, 16, font_scale, bold=True)

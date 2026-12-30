@@ -78,7 +78,7 @@ class Detector(Automation):
     def match(self, line):
         failure = self.consume(line)
         if failure:
-            return {"Correlation": failure, "Title": failure + " FAILED"}
+            return {"Correlation": failure, "Failure": failure}
 
     def consume(self, line):
         parts = line.split(",", 3)

@@ -1,6 +1,6 @@
 # OneClick Reminder
 
-OneClick Reminder follows a machine log in the signed-in operator's Windows session. The three supplied profiles use the same 32-bit EXE. Each production ZIP inside its folder under `apps` contains that EXE and one editable JSON file. The app bundles Python and Tk. It needs a writable temporary directory for one-file extraction. Operators do not need to install Python, .NET or PowerShell.
+OneClick Reminder follows a machine log in the signed-in operator's Windows session. Each production ZIP under `apps` contains the same 32-bit EXE, one editable machine JSON and a `scheduling` folder containing `Install.cmd` and `Host-Reminder.ps1`. The EXE bundles Python and Tk and needs a writable temporary directory for extraction. The setup scripts require Windows PowerShell with permission to run local scripts.
 
 ## Install and check
 
@@ -8,7 +8,9 @@ OneClick Reminder follows a machine log in the signed-in operator's Windows sess
 2. Keep exactly one JSON beside the EXE. Set `logFile.directory` and `filePattern` for the operator account. Use doubled backslashes in JSON. The printer reads `EVENT.DAT`. The feeder reads the newest timestamped `SpecialMaterialManagerAUTOLOG_*.LOG` on the configured share.
 3. From that folder run `OneClickReminder.exe --preview`. Confirm the layout and test an eight-digit ID if the profile requires one. Exit preview from the tray before starting production. Explicit JSON booleans for `preview` and `demo` override command-line flags. Leave them null to use flags.
 4. Launch `OneClickReminder.exe` and inspect **Monitoring status** from its tray menu. Verify the expected log path, then test an approved machine event. Confirm the matching records appear in the daily log. Restart after editing the JSON.
-5. Run `OneClickReminder.exe --install` as the operator to register or replace the existing per-user task. Verify the task at the next logon. Registration uses Windows' built-in schtasks and whoami utilities and requires task registration permission.
+5. Double-click `scheduling\Install.cmd` as the signed-in operator. Press Enter for **30 minutes** or enter a whole number of minutes (1–44640). The installer replaces the operator's task and checks immediately. Run it again after upgrading, moving the folder or changing the interval. Registration requires task registration permission. If scripts are restricted, run `OneClickReminder.exe --install 30` followed by `OneClickReminder.exe --check` instead.
+
+The task runs the EXE directly with `--check` at logon and at the selected interval while signed in. Windows skips overlapping task runs, and the EXE prevents duplicate instances. If the reminder exits, the next check starts it again. Verify at the next logon. Use one production profile per station.
 
 | EXE argument | Behavior |
 | --- | --- |
@@ -16,7 +18,7 @@ OneClick Reminder follows a machine log in the signed-in operator's Windows sess
 | `--preview` | Show a sample popup without reading the input log |
 | `--preview-run` | Inject one match without monitoring the log. **Runs real configured actions**, including detection actions before confirmation. Do not combine with preview or demo. |
 | `--demo` | Monitor the configured log with separate test records and a separate instance |
-| `--install` | Register the signed-in operator's logon and hourly checks |
+| `--install [MINUTES]` | Register the signed-in operator's logon and periodic checks (default: every 30 minutes) |
 | `--check` | Launch only if absent, using scheduler launch logging |
 | `--disable` | Disable the task without stopping the running reminder |
 | `--stop` | Request an orderly stop from the same installation |
@@ -71,6 +73,15 @@ Use the same inline tags in `title`, `instruction` and `wwidInstruction`. Tags a
 
 Use `<b>`, `<i>`, `<u>`, `<size=24>` and their closing tags. Use `<normal>…</normal>` to turn off the default bold heading or WWID prompt locally. Nest and close the tags in order. Sizes scale to the monitor. Audit titles omit styling.
 
+Use `{Name}` in `title` or any `instruction` string to insert a case-sensitive field from the first matching log event. The reader supplies `{Line}` and `{Path}`. A detector can return additional fields from `match(line)`, such as `{"Failure": "FWM", "Pressure": "42 psi"}`. Values are literal text, not formatting tags or more placeholders. Retries and later steps keep the original values.
+
+Use `{Name|fallback}` for a missing or empty value. Without a fallback the placeholder stays visible. For example, the [Asymtek profile](apps/asymtek/asymtek-awfc.json) uses a fallback because previews have no detected failure:
+
+```json
+"title": "{Failure|DWV / FWM} FAILED",
+"instruction": "Perform <b>Auto Flux Flowrate Calibration (AWFC)</b> after the <b>{Failure|DWV / FWM}</b> failure before resuming production."
+```
+
 | Optional field | Effect |
 | --- | --- |
 | `fontFamily`, `fontSize`, `titleFontSize` | Base typeface, instruction and title sizes. Defaults are Segoe UI, 19 and 36. |
@@ -96,7 +107,7 @@ For Win32 controls, subclass [Navigation](automation/windows.py) as in [Fluidmov
 
 For owner-drawn ListBoxes without stored strings, `double_click_item` first queries [Windows accessibility](automation/accessibility.py) for row names and bounds. This lookup is independent of fonts and requires no OCR or additional software. If the control cannot expose complete labels and locations, [visual label matching](automation/visual.py) reads only the visible list client area in memory. It requires a unique full-row match and never saves or uploads pixels. Unsupported fonts, clipped rows or covered labels can prevent visual recognition.
 
-Register compiled settings or filename-based workflows in [apps/__init__.py](apps/__init__.py). The shared `reminder/` package handles log I/O, popup rendering, incident queues, action execution and auditing. Rebuild after changing Python. The EXE includes registered Python modules, so only the EXE and the chosen JSON go into the ZIP.
+Register compiled settings or filename-based workflows in [apps/__init__.py](apps/__init__.py). The shared `reminder/` package handles log I/O, popup rendering, incident queues, action execution and auditing. Rebuild after changing Python. The EXE includes registered Python modules.
 
 For example, with a compiled function named `verify_station`:
 
@@ -110,11 +121,9 @@ start = Node("start", action=verify_station, next=END, on_error=retry)
 - An exception goes to `on_error`. Without a recovery link the app reports the error and ends that chain. A retry requires deliberate confirmation. Verify machine state before repeating an operation.
 - Optional `on_detection(context)` runs once per new incident. Preview and demo skip actions and follow fixed links. Functions run serially off the UI thread. The context includes the event, incident ID, chain ID, step, title, source path, line and occurrence count.
 
-The [example chain](examples/chain/sample.py) is compiled into the EXE. To try it in an isolated session, copy only the EXE and [checklist.json](examples/chain/checklist.json) to a clean directory. Open Command Prompt there, run `type nul > sample.log`, launch the EXE normally, wait for Listening, then run `echo START>>sample.log`. The first simulated check fails. Confirm the recovery popup to retry, return to the start and finish. No machine controls are used.
-
 ## Audit and recovery
 
-Daily UTF-8 records default to `%LOCALAPPDATA%\OneClickReminder\logs\oneclick-reminder-yyyy-MM-dd.log`. Demo and preview have separate subfolders. Give the operator read and write access. Failed confirmation writes keep the popup and ID available for another attempt.
+Daily UTF-8 records default to `oneclick-reminder-yyyy-MM-dd.log` beside the EXE. Demo and preview have separate subfolders. Give the operator permission to create and write logs there. Remove `logsDirectory` from older JSON files to use this default; keep `logFile.directory` for the machine input. Failed confirmation writes keep the popup and ID available for another attempt.
 
 Match `POPUP` and `State=ON` to the same incident's `RESOLVED`, `DISMISSED` or `INTERRUPTED` record with `State=OFF`. A resolution confirms one popup. Follow the chain ID, step names and action records to see the complete sequence. The next startup marks unmatched open popups `UNRESOLVED` once, including compatible older records. It does not replay machine commands or reconstruct an interrupted chain.
 

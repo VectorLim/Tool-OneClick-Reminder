@@ -5,12 +5,13 @@ import tkinter as tk
 import unittest
 from datetime import datetime
 from pathlib import Path
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
-from reminder.__main__ import Application, workflow
+from reminder.__main__ import Application
 from reminder.audit import Audit
 from reminder.config import read_profile
 from reminder.incidents import Incidents
+from reminder.workflow import END, Node
 
 
 class ChainTests(unittest.TestCase):
@@ -19,9 +20,17 @@ class ChainTests(unittest.TestCase):
         self.addCleanup(temp.cleanup)
         self.base = Path(temp.name)
         self.path = self.base / "test.json"
-        example = Path("examples/chain")
-        self.data = json.loads((example / "checklist.json").read_text())
-        self.data["logFile"]["directory"] = str(self.base)
+        self.data = {
+            "title": "Inspect", "instruction": "Inspect station", "requireWwid": True,
+            "logFile": {"directory": str(self.base), "filePattern": "sample.log", "contains": "START"},
+            "steps": {"verify": {"title": "Verify", "instruction": "Check result"},
+                      "retry": {"title": "Retry", "instruction": "Try again"}},
+        }
+        self.start = Node("start")
+        check = Mock(side_effect=[RuntimeError("Simulated failure"), self.start, END])
+        retry = Node("retry", action=check)
+        retry.on_error = retry
+        self.start.next = Node("verify", action=check, on_error=retry)
 
     def profile(self):
         self.path.write_text(json.dumps(self.data))
@@ -30,7 +39,7 @@ class ChainTests(unittest.TestCase):
     def test_invalid_link(self):
         del self.data["steps"]["retry"]
         with self.assertRaisesRegex(ValueError, "Missing popup text"):
-            Incidents(self.profile(), workflow("checklist.json"))
+            Incidents(self.profile(), self.start)
 
     def test_confirm_only_keeps_checklist(self):
         del self.data["requireWwid"]
@@ -52,7 +61,7 @@ class ChainTests(unittest.TestCase):
         self.addCleanup(cancel_callbacks)
         audit = Audit(self.base)
         with patch("reminder.__main__.Tray"), patch("reminder.__main__.follow"):
-            app = Application(root, "Test", p, audit, "Started (test)", workflow("checklist.json"))
+            app = Application(root, "Test", p, audit, "Started (test)", self.start)
             self.addCleanup(app.controller.shutdown)
             popup = app.popup
 

@@ -20,6 +20,22 @@ class PopupTests(unittest.TestCase):
             self.root.after_cancel(timer)
         self.root.destroy()
 
+    def test_match_fields_in_heading_and_checklist(self):
+        profile = Profile("<i>{Station}</i>: {Failure|Unknown}", [
+            "Check <b>{Station}</b> at {Path}", "{Line}<br>{Missing}"])
+        q = Incidents(profile)
+        popup = Popup(self.root, q, self.fail)
+        fields = {"Station": "A", "Path": "tool.log", "Line": "<b>&amp; {Station}"}
+        first = q.receive(fields, 1, datetime.now())
+        fields["Station"] = "B"
+        q.receive(fields, 2, datetime.now())
+        popup.sync()
+        self.root.update()
+        self.assertEqual(first.title, "A: Unknown")
+        self.assertEqual(popup.title.text.get("1.0", "end-1c"), first.title)
+        self.assertEqual([label.text.get("1.0", "end-1c") for _, label in popup.rows],
+                         ["Check A at tool.log", "<b>&amp; {Station}\n{Missing}"])
+
     @patch("reminder.popup.high_contrast", return_value=False)
     def test_banner_and_character_formatting(self, contrast):
         profile = Profile("Test", "A<size=34><b><i>B</i></b></size>C")

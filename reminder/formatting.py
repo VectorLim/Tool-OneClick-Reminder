@@ -3,15 +3,32 @@ import html
 import re
 
 TAG = re.compile(r"<(/?)(b|strong|i|em|u|size|normal)(?:=(\d+))?\s*>|<br\s*/?\s*>", re.I)
+PLACEHOLDER = re.compile(r"\{([A-Za-z_]\w*)(?:\|([^{}]+))?\}")
 
 
-def runs(text, size=None, bold=False):
+def _text(text, fields):
+    # Expand only decoded text runs, so log values cannot introduce formatting.
+    text = html.unescape(text)
+    if fields is None:
+        return text
+
+    def replace(match):
+        name, fallback = match.groups()
+        value = fields.get(name)
+        if value is None or value == "":
+            return fallback or match.group()
+        return str(value)
+
+    return PLACEHOLDER.sub(replace, text)
+
+
+def runs(text, size=None, bold=False, fields=None):
     styles = {"bold"} if bold else set()
     stack = []
     start = 0
     for match in TAG.finditer(text):
         if match.start() > start:
-            yield html.unescape(text[start:match.start()]), size, styles
+            yield _text(text[start:match.start()], fields), size, styles
         close, tag, value = match.groups()
         start = match.end()
         if not tag:
@@ -36,8 +53,8 @@ def runs(text, size=None, bold=False):
     if stack:
         raise ValueError(f"Missing closing tag for <{stack[-1][0]}>")
     if start < len(text):
-        yield html.unescape(text[start:]), size, styles
+        yield _text(text[start:], fields), size, styles
 
 
-def plain(text):
-    return "".join(part for part, _, _ in runs(text))
+def plain(text, fields=None):
+    return "".join(part for part, _, _ in runs(text, fields=fields))

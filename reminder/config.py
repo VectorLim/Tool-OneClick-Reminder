@@ -4,7 +4,6 @@ import math
 import os
 import re
 from dataclasses import dataclass, field
-from pathlib import Path
 from typing import Union
 
 from apps import settings
@@ -107,13 +106,12 @@ class Profile(Step):
         return self if name == "start" else self.steps[name]
 
     def output(self, base):
-        path = (base / os.path.expandvars(self.logsDirectory) if self.logsDirectory
-                else Path(os.environ["LOCALAPPDATA"]) / "OneClickReminder")
+        path = base / os.path.expandvars(self.logsDirectory) if self.logsDirectory else base
         if self.demo:
             path /= "demo"
         if self.preview:
             path /= "preview"
-        return path if self.logsDirectory else path / "logs"
+        return path
 
 
 def read_profile(path, demo=False, preview=False):

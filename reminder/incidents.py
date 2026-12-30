@@ -33,6 +33,7 @@ class Incident:
     started: float = None
     warning: str = ""
     related: dict = field(default_factory=dict)
+    fields: dict = field(default_factory=dict)
 
     @property
     def step(self):
@@ -54,7 +55,6 @@ class Incidents:
         self.profile = profile
         self.start = start or Node("start", END)
         validate(self.start, profile)
-        self.title = plain(profile.title)
         self.pending = []
         self.last_id = ""
         self.expires = 0
@@ -67,15 +67,18 @@ class Incidents:
     def step(self):
         return self.profile.step(self.current.step) if self.current else self.profile
 
+    def _incident(self, node, fields, number, when, correlation, chain=""):
+        title = plain(self.profile.step(node.name).title, fields)
+        return Incident(title, number, when, correlation, fields.get("Path", ""),
+                        fields.get("Line", ""), node=node, chain=chain, fields=fields)
+
     def advance(self, target, action_succeeded=False):
         previous = self.pending.pop(0)
         if action_succeeded and target is END and previous.related:
             self.pending[:] = [item for item in self.pending if item.key not in previous.related]
         if target is not END:
-            title = previous.title if target is previous.node else plain(self.profile.step(target.name).title)
-            self.pending.insert(0, Incident(title, previous.number, previous.when,
-                                            previous.correlation, previous.path, previous.line,
-                                            node=target, chain=previous.chain))
+            self.pending.insert(0, self._incident(target, previous.fields, previous.number,
+                                                  previous.when, previous.correlation, previous.chain))
 
     @property
     def autofill(self):
@@ -91,9 +94,7 @@ class Incidents:
                     and not (self.current.saving and incident.key in self.current.related)):
                 incident.count += 1
                 return
-        title = fields.get("Title", self.title)
-        item = Incident(title, number, when, correlation,
-                        fields.get("Path", ""), fields.get("Line", ""), node=self.start)
+        item = self._incident(self.start, fields.copy(), number, when, correlation)
         item.chain = item.key
         self.pending.append(item)
         return item

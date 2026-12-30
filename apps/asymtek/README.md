@@ -11,7 +11,8 @@ Automates operator reminders and Fluidmove UI navigation on Nordson ASYMTEK Spra
    - Only armed during **Normal Production Mode** (`Wet run; Use conveyor` and non-`PASSTHRU` program).
    - Triggers on **DWV** or hard **FWM** failures (ignoring normal FWM pressure-adjustment retries).
 2. **Operator Reminder Pop-Up**
-   - Shows an always-on-top reminder (`DWV / FWM FAILED`) with a **Confirm** button.
+   - Shows an always-on-top reminder (`DWV FAILED` or `FWM FAILED`) with a **Confirm** button.
+   - In [asymtek-awfc.json](./asymtek-awfc.json), use `{Failure}` in `title` or `instruction` for the detected type, `{Line}` for the matched log line and `{Path}` for its file. The title `{Failure|DWV / FWM} FAILED` uses the fallback in preview. See [text formatting](../../README.md#text-formatting) for custom fields.
 3. **Redirect & AWFC Start (on Confirm)**
    - Clicks **`Return` (`id=1797`)** on `Run Window` (never clicks `Stop` `1792`) -> waits for `Production Window`.
    - Clicks **`Setup` (`id=1241`)** -> waits for `Setup Scripts` (`30056`) and Setup `ListBox` (`1167`).

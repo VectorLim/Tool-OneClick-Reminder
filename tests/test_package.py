@@ -10,7 +10,14 @@ from reminder.windows import task_xml
 
 
 class PackageTests(unittest.TestCase):
-    def test_two_files(self):
+    def assert_contents(self, archive, profile):
+        scripts = ["scheduling/Install.cmd", "scheduling/Host-Reminder.ps1"]
+        self.assertCountEqual(archive.namelist(), [EXE, profile.name, *scripts])
+        self.assertEqual(archive.read(profile.name), profile.read_bytes())
+        for script in scripts:
+            self.assertEqual(archive.read(script), Path(script).read_bytes())
+
+    def test_package(self):
         with TemporaryDirectory() as tmp:
             base = Path(tmp)
             exe = base / EXE
@@ -18,17 +25,24 @@ class PackageTests(unittest.TestCase):
             profile = next(Path("apps").glob("*/*.json"))
             package(exe, profile, base)
             with ZipFile(next(base.glob("*.zip"))) as archive:
-                self.assertEqual(archive.namelist(), [EXE, profile.name])
-                self.assertEqual(archive.read(profile.name), profile.read_bytes())
+                self.assert_contents(archive, profile)
 
     def test_schedule(self):
         exe = Path("C:/Operator & Maintenance") / EXE
         xml = ElementTree.fromstring(task_xml(exe, "S-1-5-21-1234"))
         for key, value in (("Command", str(exe)), ("Arguments", "--check"),
-                           ("Interval", "PT1H"), ("LogonType", "InteractiveToken"),
+                           ("Interval", "PT30M"), ("LogonType", "InteractiveToken"),
                            ("ExecutionTimeLimit", "PT0S")):
             self.assertEqual(xml.findtext(".//{*}" + key), value)
         self.assertIsNotNone(xml.find(".//{*}LogonTrigger"))
+
+    def test_custom_interval(self):
+        exe = Path(EXE)
+        xml = ElementTree.fromstring(task_xml(exe, "S-1-5-21-1234", 10))
+        self.assertEqual(xml.findtext(".//{*}Interval"), "PT10M")
+        for minutes in (0, 44641):
+            with self.assertRaises(ValueError):
+                task_xml(exe, "S-1-5-21-1234", minutes)
 
     def test_built_releases(self):
         profiles = sorted(Path("apps").glob("*/*.json"))
@@ -38,7 +52,7 @@ class PackageTests(unittest.TestCase):
         exe = None
         for profile, target in zip(profiles, archives):
             with ZipFile(target) as archive:
-                self.assertEqual(archive.namelist(), [EXE, profile.name])
+                self.assert_contents(archive, profile)
                 binary = archive.read(EXE)
                 if exe is None:
                     exe = binary
@@ -46,4 +60,3 @@ class PackageTests(unittest.TestCase):
                     self.assertEqual(exe[offset:offset+6], b"PE\0\0\x4c\x01")
                 else:
                     self.assertEqual(binary, exe)
-                self.assertEqual(archive.read(profile.name), profile.read_bytes())

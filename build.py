@@ -40,6 +40,8 @@ def package(exe, profile, output):
     with ZipFile(temp, "w", ZIP_DEFLATED) as archive:
         archive.write(exe, EXE)
         archive.write(profile, profile.name)
+        for script in ("scheduling/Install.cmd", "scheduling/Host-Reminder.ps1"):
+            archive.write(ROOT / script, script)
     temp.replace(target)
     print(target)
 
