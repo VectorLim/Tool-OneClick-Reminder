@@ -67,6 +67,19 @@ class VisualListTests(unittest.TestCase):
                 self.assertTrue(visual._gdi.TextOutW(dc, 1, 1, item, len(item)))
                 self.assertEqual(visual._match(dc, 300, 32, 0, item, [(0, 0, 16), (1, 16, 32)]), 0)
 
+    def test_private_font_in_compact_and_scaled_layouts(self):
+        item = "Auto Flux Flowrate Calibration"
+        for width, row, size in [(240, 14, 9), (576, 34, 22)]:
+            with self.subTest(size=size), visual._surface(None, width, row * 2) as (dc, _):
+                font = visual._gdi.CreateFontW(-size, 0, 0, 0, 400, 0, 0, 0, 1, 0, 0, 4, 0, "Arial")
+                self.assertTrue(font)
+                self.addCleanup(visual._gdi.DeleteObject, font)
+                self.assertTrue(visual._gdi.SelectObject(dc, font))
+                self.assertTrue(visual._gdi.PatBlt(dc, 0, 0, width, row * 2, visual.WHITENESS))
+                self.assertTrue(visual._gdi.TextOutW(dc, 3, row + 1, item, len(item)))
+                rows = [(3, 0, row), (4, row, row * 2)]
+                self.assertEqual(visual._match(dc, width, row * 2, 0, item, rows), 4)
+
     def test_blank_capture_reports_no_detail_instead_of_a_font_mismatch(self):
         with visual._surface(None, 300, 32) as (dc, _):
             self.assertTrue(visual._gdi.PatBlt(dc, 0, 0, 300, 32, visual.WHITENESS))
@@ -89,3 +102,24 @@ class VisualListTests(unittest.TestCase):
                 ui.double_click_item(frame, "scripts", "Setup", "Calibration", Mock())
         box.select.assert_not_called()
         mouse.assert_not_called()
+
+    def test_row_moves_between_clicks_on_offset_monitor(self):
+        ui = Navigation(Mock())
+        box = Mock()
+        box.custom_rows.return_value = True
+        box.find_item.return_value = 1
+        box.item_rect.side_effect = [_Rect(0, 20, 100, 40)] * 2 + [_Rect(0, 0, 100, 20)]
+        box.client_to_screen.side_effect = lambda p: (p[0] - 800, p[1] + 100)
+        box.rectangle.return_value = _Rect(-800, 100, -700, 200)
+        ui.control = Mock(return_value=box)
+        frame = (Mock(), "Setup", 7)
+        ui.frame = Mock(return_value=frame)
+        ui.desktop = Mock()
+        ui.desktop.from_point.return_value = box
+        with patch("automation.windows._set_cursor_pos") as move, \
+                patch("automation.windows._get_cursor_pos", return_value=(-750, 130)), \
+                patch("automation.windows._mouse_event") as mouse, patch("automation.windows.time.sleep"):
+            with self.assertRaisesRegex(ActionWarning, "list moved"):
+                ui.double_click_item(frame, "scripts", "Setup", "Calibration", Mock())
+        move.assert_called_once_with((-750, 130))
+        self.assertEqual([c.args[0] for c in mouse.call_args_list], [2, 4])

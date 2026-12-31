@@ -20,14 +20,23 @@ class LogFile:
     pollIntervalMs: int = 500
     encoding: str = "utf-8"
     readExisting: bool = False
+    failureLimit: int = 1
+    resetContains: str = None
 
     def __post_init__(self):
         for value in (self.directory, self.filePattern):
             require_text(value)
-        if self.contains is not None:
-            require_text(self.contains)
-        if any(c in self.filePattern for c in ("\\", "/", "..")) or re.search(r"[\r\n]", self.contains or ""):
-            raise ValueError("Use a filename pattern and single-line contains text.")
+        if type(self.failureLimit) is not int or self.failureLimit < 1:
+            raise ValueError("failureLimit must be a positive integer.")
+        if self.contains is None and (self.failureLimit != 1 or self.resetContains is not None):
+            raise ValueError("failureLimit and resetContains require logFile.contains.")
+        for marker in (self.contains, self.resetContains):
+            if marker is not None:
+                require_text(marker)
+                if re.search(r"[\r\n]", marker):
+                    raise ValueError("Use single-line log markers.")
+        if any(c in self.filePattern for c in ("\\", "/", "..")):
+            raise ValueError("Use a filename pattern.")
         self.selectLatestBy = self.selectLatestBy.lower()
         if self.selectLatestBy not in ("name", "lastwrite"):
             raise ValueError("selectLatestBy must be name or lastWrite.")
@@ -119,7 +128,7 @@ def read_profile(path, demo=False, preview=False):
     if not isinstance(data, dict) or "logFile" not in data or "trigger" in data:
         raise ValueError("This version requires a logFile profile with manual tasks.")
     try:
-        profile = Profile(logFile=LogFile(**data.pop("logFile")), app=settings(data), **data)
+        profile = Profile(logFile=LogFile(**data.pop("logFile")), app=settings(data, path), **data)
     except TypeError as exc:
         raise ValueError(f"Invalid machine profile: {exc}") from exc
     if profile.demo is None:

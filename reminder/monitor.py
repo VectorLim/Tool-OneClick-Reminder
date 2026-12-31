@@ -7,6 +7,8 @@ import os
 from datetime import datetime, timezone
 from pathlib import Path
 
+from reminder.workflow import FailureLimit
+
 _create = ct.WinDLL("kernel32", use_last_error=True).CreateFileW
 _create.restype = ct.c_void_p
 _create.argtypes = (ct.c_wchar_p, ct.c_ulong, ct.c_ulong, ct.c_void_p,
@@ -35,9 +37,22 @@ class Reader:
         self.reset()
 
     def reset(self):
+        if not self.detector:
+            self.failures = FailureLimit(self.cfg.failureLimit)
         self.offset = self.number = 0
         self.partial = ""
         self.decoder = codecs.getincrementaldecoder(self.cfg.encoding)()
+
+    def _matches(self, line):
+        text = line.casefold()
+        if self.cfg.resetContains and self.cfg.resetContains.casefold() in text:
+            self.failures.reset()
+            return False
+        if self.cfg.contains.casefold() not in text or not self.failures.fail():
+            return False
+        if not self.cfg.resetContains:
+            self.failures.reset()
+        return True
 
     def latest(self):
         cfg = self.cfg
@@ -106,7 +121,7 @@ class Reader:
                         if not match:
                             continue
                         fields.update(match)
-                    elif self.cfg.contains.casefold() not in line.casefold():
+                    elif not self._matches(line):
                         continue
                     emit(fields, self.number, datetime.now(timezone.utc))
 

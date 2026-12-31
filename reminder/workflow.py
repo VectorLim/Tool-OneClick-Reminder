@@ -3,6 +3,27 @@ from dataclasses import dataclass
 from typing import Callable, Optional
 
 
+class FailureLimit:
+    """One trigger per failure streak. The detector decides what resets it."""
+
+    def __init__(self, limit):
+        self.limit = limit
+        self.reset()
+
+    def reset(self):
+        self.count = 0
+
+    @property
+    def reached(self):
+        return self.count == self.limit
+
+    def fail(self):
+        if self.reached:
+            return False
+        self.count += 1
+        return self.reached
+
+
 @dataclass(eq=False)
 class Node:
     name: str

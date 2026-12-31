@@ -48,6 +48,8 @@ _user32.GetClassNameW.argtypes = [wintypes.HWND, wintypes.LPWSTR, ctypes.c_int]
 _user32.GetClassNameW.restype = ctypes.c_int
 _user32.GetDlgCtrlID.argtypes = [wintypes.HWND]
 _user32.GetDlgCtrlID.restype = ctypes.c_int
+_user32.GetWindow.argtypes = [wintypes.HWND, wintypes.UINT]
+_user32.GetWindow.restype = wintypes.HWND
 _user32.GetWindowThreadProcessId.argtypes = [wintypes.HWND, ctypes.POINTER(wintypes.DWORD)]
 _user32.GetWindowThreadProcessId.restype = wintypes.DWORD
 _user32.GetWindowRect.argtypes = [wintypes.HWND, ctypes.POINTER(wintypes.RECT)]
@@ -131,6 +133,9 @@ class _Window:
 
     def control_id(self):
         return int(_user32.GetDlgCtrlID(self.hwnd))
+
+    def owner(self):
+        return _user32.GetWindow(self.hwnd, 4)  # GW_OWNER
 
     def process_id(self):
         pid = wintypes.DWORD(0)
@@ -301,6 +306,7 @@ def _mouse_event(flags):
 class Navigation:
     application: str
     pages: dict
+    dialog_parents = {}
     modal_warning: str
     allowed_buttons: set
 
@@ -309,21 +315,31 @@ class Navigation:
         self.ids = settings.controlIds
         self.desktop = _Desktop()
 
-    def frame(self, pid=None, check_dialog=True):
+    def frame(self, pid=None, check_dialog=True, *, dialog=None):
         frames, dialogs = [], []
         for window in self.desktop.windows(visible_only=True):
             name = window.window_text().upper()
             if window.class_name() == "#32770":
-                dialogs.append((window.process_id(), name))
+                dialogs.append((window, window.process_id(), name))
             elif self.application.upper() in name:
                 for page, marker in self.pages.items():
                     if marker.upper() in name:
                         frames.append((window, page, window.process_id()))
-        if check_dialog and any(self.application.upper() in title or any(p == owner for _, _, p in frames)
-                                for owner, title in dialogs):
+        blocking = [(window, owner, title) for window, owner, title in dialogs
+                    if self.application.upper() in title or any(p == owner for _, _, p in frames)]
+        if check_dialog and blocking and not dialog:
             raise NavigationBlocked(self.modal_warning)
         if len(frames) != 1 or not frames[0][2] or (pid and frames[0][2] != pid):
             return None
+        if dialog:
+            parent, page, _ = frames[0]
+            if len(blocking) != 1 or page != self.dialog_parents.get(dialog) or parent.is_enabled():
+                return None
+            window, process, title = blocking[0]
+            if (process != pid or title != dialog.upper() or window.owner() != parent.hwnd
+                    or not window.is_enabled()):
+                return None
+            return window, dialog, pid
         if check_dialog and not frames[0][0].is_enabled():
             raise NavigationBlocked(self.modal_warning)
         return frames[0]
@@ -347,10 +363,14 @@ class Navigation:
             raise ActionWarning(f"Cannot inspect {self.application} dialogs.") from exc
         return found
 
+    def _refresh(self, frame):
+        _, page, pid = frame
+        return self.frame(pid, dialog=page) if page in self.dialog_parents else self.frame(pid)
+
     def _activate(self, frame, guard):
-        window, _, pid = frame
+        window = frame[0]
         window.set_focus(guard)
-        if self.frame(pid) != frame or not window.has_focus():
+        if self._refresh(frame) != frame or not window.has_focus():
             raise NavigationBlocked(f"{self.application} changed. Check the screen and click Confirm.")
 
     def click(self, frame, role, guard):
@@ -367,19 +387,18 @@ class Navigation:
         center = rect.mid_point()
         return self._click_at(frame, role, button, (center.x, center.y), guard)
 
-    def _click_at(self, frame, role, control, point, guard, *, list_item=False):
-        window, _, pid = frame
+    def _click_at(self, frame, role, control, point, guard, *, verify_row=None):
+        window = frame[0]
         _set_cursor_pos(point)
-        time.sleep(.05)
-        guard()
-        current = self.frame(pid)
-        if not list_item and self._already_reached(current, role):
-            return False
-        expected = "ListBox" if list_item else "Button"
-        for click in range(2 if list_item else 1):
-            if click:
-                time.sleep(.05)
-                current = self.frame(pid)
+        expected = "ListBox" if verify_row else "Button"
+        for click in range(2 if verify_row else 1):
+            time.sleep(.05)
+            guard()
+            if verify_row:
+                verify_row(click)
+            current = self._refresh(frame)
+            if not verify_row and self._already_reached(current, role):
+                return False
             if (current != frame or self.control(frame, role, expected) != control or not control.is_enabled()
                     or not window.has_focus() or _get_cursor_pos() != point or self.desktop.from_point(*point) != control):
                 raise NavigationBlocked(f"{self.application} is covered or changed. Check the screen and click Confirm.")
@@ -390,11 +409,11 @@ class Navigation:
     def _already_reached(self, current, role):
         return False
 
-    def wait_for(self, pid, seconds, guard, check, target):
+    def wait_for(self, pid, seconds, guard, check, target, *, dialog=None):
         deadline = time.monotonic() + seconds
         while time.monotonic() < deadline:
             guard()
-            frame = self.frame(pid)
+            frame = self.frame(pid, dialog=dialog) if dialog else self.frame(pid)
             if frame and check(frame):
                 return frame
             time.sleep(.1)
@@ -415,15 +434,16 @@ class Navigation:
         center = item_rect.mid_point()
         point = listbox.client_to_screen((center.x, center.y))
         box_rect = listbox.rectangle()
-        if not (box_rect.left <= point[0] <= box_rect.right and box_rect.top <= point[1] <= box_rect.bottom):
+        if not (box_rect.left <= point[0] < box_rect.right and box_rect.top <= point[1] < box_rect.bottom):
             raise ActionWarning(f"{item} is scrolled out of view.")
 
-        def verify_row():
-            guard()
-            if custom and listbox.find_item(item) != index:
+        def verify_row(click):
+            # Recheck geometry on both clicks. Rendering labels between clicks
+            # can exceed the Windows double-click interval.
+            if click == 0 and custom and listbox.find_item(item) != index:
                 raise ActionWarning("The list changed. Check the screen and click Confirm.")
             current = listbox.item_rect(index).mid_point()
             if listbox.client_to_screen((current.x, current.y)) != point:
                 raise ActionWarning("The list moved. Check the screen and click Confirm.")
 
-        self._click_at(frame, role, listbox, point, verify_row, list_item=True)
+        self._click_at(frame, role, listbox, point, guard, verify_row=verify_row)

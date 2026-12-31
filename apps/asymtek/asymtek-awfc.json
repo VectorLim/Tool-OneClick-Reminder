@@ -21,6 +21,7 @@
       "Flux Flowrate Calibration,The unit weight calibration for coat grid inst?ruction \\d+ failed\\.",
       "Flux Flowrate Calibration,The calculated fluid pressure of [+-]?\\d+(?:\\.\\d+)? psi exceeds the specified acceptable range"
     ],
+    "awfcFailRegex": "^[^,]+,[^,]+,Flux Flowrate Calibration,Flux calibration failed on Coat Grid instruction [0-9]+\\. The desired weight/unit of [0-9]+[.,][0-9]+ mg could not be achieved\\.$",
     "click_setup_in_production_window": true,
     "auto_start_awfc": true,
     "return_to_run_after_awfc": true,
@@ -32,6 +33,10 @@
       "setup": 1241,
       "setupList": 1167,
       "setupScripts": 30056,
+      "promptedSetup": 2553,
+      "scriptName": 2510,
+      "taskList": 2511,
+      "setupExit": 1,
       "run": 1239,
       "runProduction": 1228
     }

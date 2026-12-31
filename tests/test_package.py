@@ -12,7 +12,12 @@ from reminder.windows import task_xml
 class PackageTests(unittest.TestCase):
     def assert_contents(self, archive, profile):
         scripts = ["scheduling/Install.cmd", "scheduling/Host-Reminder.ps1"]
-        self.assertCountEqual(archive.namelist(), [EXE, profile.name, *scripts])
+        expected = [EXE, profile.name, *scripts]
+        if profile.parent.name == "asymtek":
+            limits = profile.with_suffix(".yaml")
+            expected.append(limits.name)
+            self.assertEqual(archive.read(limits.name), limits.read_bytes())
+        self.assertCountEqual(archive.namelist(), expected)
         self.assertEqual(archive.read(profile.name), profile.read_bytes())
         for script in scripts:
             self.assertEqual(archive.read(script), Path(script).read_bytes())

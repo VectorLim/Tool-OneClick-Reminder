@@ -1,6 +1,10 @@
-apps/*/*.zip
+logs/
+*.log
+*.exe
+*.zip
 .build-tools/
 .venv/
 __pycache__/
 *.py[cod]
 .serena/
+apps/asymtek/AWFC_dumps/

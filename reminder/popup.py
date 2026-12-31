@@ -65,6 +65,7 @@ class Popup:
         self.checks = {}
         self.auto = False
         self.active = None
+        self.deferred = False
         self.error = tk.Label(w, bg=self.red, fg=self.white, wraplength=600)
         self.error.pack(side="bottom", fill="x")
         bottom = self.bottom = tk.Frame(w, bg=self.red)
@@ -208,12 +209,16 @@ class Popup:
         self.root.after(800, self.flash)
 
     def raise_window(self):
+        if self.deferred:
+            return
         self.window.deiconify()
         self.window.lift()
         (self.entry if self.queue.step.requireWwid else self.button).focus_force()
 
-    def sync(self):
-        if self.queue.current and self.queue.current.resolved:
+    def sync(self, defer=False):
+        was_deferred = self.deferred
+        self.deferred = defer
+        if defer or (self.queue.current and self.queue.current.resolved):
             self.window.withdraw()
             for panel in self.stack:
                 panel.withdraw()
@@ -222,6 +227,8 @@ class Popup:
             self.value.set("")
         if self.active is self.queue.current:
             self.update_stack()
+            if was_deferred and self.active:
+                self.raise_window()
             return False
         self.active = self.queue.current
         self.error.configure(text=self.active.warning if self.active else "")

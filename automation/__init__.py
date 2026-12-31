@@ -39,17 +39,3 @@ class Automation:
 
     def on_confirm(self, context, guard, record, stop):
         self.ui.redirect(guard, record)
-
-
-def wait_for_dialog_close(dialogs, title, stop, cancel, interrupted):
-    """Wait for the named dialog to appear and all dialogs to clear."""
-    seen = False
-    while not stop.is_set() and not cancel.is_set() and not interrupted():
-        visible = dialogs()
-        if any(title in name for name in visible):
-            seen = True
-        if seen and not visible:
-            # Allow the operator's click to settle before moving focus.
-            return not stop.wait(.3) and not cancel.is_set() and not interrupted()
-        stop.wait(.15)
-    return False

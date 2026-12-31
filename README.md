@@ -1,6 +1,6 @@
 # OneClick Reminder
 
-OneClick Reminder follows a machine log in the signed-in operator's Windows session. Each production ZIP under `apps` contains the same 32-bit EXE, one editable machine JSON and a `scheduling` folder containing `Install.cmd` and `Host-Reminder.ps1`. The EXE bundles Python and Tk and needs a writable temporary directory for extraction. The setup scripts require Windows PowerShell with permission to run local scripts.
+OneClick Reminder follows a machine log in the signed-in operator's Windows session. Each production ZIP under `apps` contains the same 32-bit EXE, one editable machine JSON and a `scheduling` folder containing `Install.cmd` and `Host-Reminder.ps1`. The Asymtek ZIP also includes `asymtek-awfc.yaml` beside its JSON. The EXE bundles Python and Tk and needs a writable temporary directory for extraction. The setup scripts require Windows PowerShell with permission to run local scripts.
 
 ## Install and check
 
@@ -32,12 +32,13 @@ Use `OneClickReminder-asymtek-win-x86.zip` for Fluidmove v6.1.3.147.63.11. The [
 
 Fluidmove uses [shared Win32 automation](automation/windows.py) through standard-library `ctypes`. It verifies the frame, control, focus and pointer position before clicking.
 
-At startup only, the monitor can recognize a mid-lot Run Window from the recipe, Wet and Use Conveyor controls. Later production state comes from the log in file order. A wet conveyor GO or production conveyor task arms detection. Passthrough recipes, dry or single runs and prompted setup are excluded. Run end or abort disarms future detection while keeping previous matches pending. Hard DWV and FWM failures are grouped by type, with a five-second duplicate window. Automatic pressure-adjustment retries alone do not trigger a reminder.
+At startup only, the monitor can recognize a mid-lot Run Window from the recipe, Wet and Use Conveyor controls. Later production state comes from the log in file order. A wet conveyor GO or production conveyor task arms detection. Passthrough recipes, dry or single runs and prompted setup are excluded. Run end or abort disarms future detection while keeping previous matches pending. Hard DWV and FWM failures are grouped by type, with a five-second duplicate window. Set `fwmFailureLimit: 3` in the adjacent YAML and restart to change the [FWM stop threshold](apps/asymtek/README.md#dwv-and-fwm-retries). OneClick attempts Stop once if the limit is reached and production is still verified active. Dismiss native DWV prompts manually.
 
-1. Drag the reminder's red banner aside if needed. Manually dismiss the Fluidmove error and press Confirm. If a dialog is still blocking navigation, the reminder returns with an instruction. If a new run has started, wait until it ends before confirming again.
+1. Follow the tool procedure for the error. OneClick holds the reminder until production has ended or aborted and Fluidmove's blocking dialogs have cleared. Acknowledging an error or finishing a single board does not end the run. Press Confirm when ready. OneClick rechecks the log and window before navigating.
 2. Keep the desktop unlocked and the pointer clear. Before locating a click target, OneClick restores minimized Fluidmove windows and requests foreground focus. If Windows denies focus, a modal dialog blocks navigation or another window covers the target, OneClick stops rather than clicking through it. From Run it clicks Return (1797) and waits up to five seconds for Production. It skips Return if already there.
 3. With `asymtek.click_setup_in_production_window` set to `true`, OneClick opens Setup (1241) unless already open and verifies both Setup controls within two seconds. Set it to `false` to stop on Production. A failed redirect requires another deliberate confirmation. Inspect the screen first.
-4. With `auto_start_awfc` enabled, OneClick double-clicks Auto Flux Flowrate Calibration; otherwise start it manually. With `return_to_run_after_awfc` enabled, OneClick waits for the results dialog to appear and close before returning to Run. It never clicks Stop or Go. Verify calibration separately before resuming production.
+4. With `auto_start_awfc` enabled, OneClick double-clicks Auto Flux Flowrate Calibration. Otherwise start it manually. With `return_to_run_after_awfc` enabled, OneClick normally waits for the results dialog to appear and close before returning to Run. This return sequence never clicks Stop or Go. Verify calibration separately before resuming production.
+5. The [AWFC failure route](apps/asymtek/README.md#prompted-setup-after-an-awfc-failure) opens Prompted Setup after a failed calibration closes without results. Verify Fluidmove script auto-start is off before use. The operator performs the checks and starts Run to End. OneClick clicks Exit only after verifying every task check mark on the expected script. A clean finish log and cleared dialogs permit automatic return to Run Production.
 
 With Setup navigation enabled, one Confirm covers all DWV and FWM reminders already pending. OneClick verifies the Setup list and Setup Scripts button before clearing the queue. If both are already visible on Production, it skips the Setup button. The daily log lists the additional failures under `CoveredIncidents`. A blocked or failed redirect keeps the reminders pending. New failures arriving after Confirm require their own acknowledgement. Production-only mode leaves queued reminders separate.
 
@@ -93,7 +94,33 @@ When required, WWIDs must contain exactly eight ASCII digits. Leading zeros are 
 
 The monitor checks for complete newline-terminated lines containing `logFile.contains`, ignoring case. It opens the file with read, write and delete sharing and closes it between polls. The default interval is 500 ms. Use `pollIntervalMs` from 100 to 60000. The supplied files use ISO-8859-1. The default encoding is UTF-8. Keep `readExisting` false to skip records present at the first successful open. A new latest file is read from its beginning. Use `selectLatestBy` set to `name` or `lastWrite` and an optional case-insensitive Python `fileRegex` to filter filenames.
 
-A matching line creates an incident. More matches for the same pending group increment its occurrence count. Separate groups wait in arrival order. The foreground chain completes before the next queued incident. Locks and inaccessible shares are retried. Check the tray for errors. Data overwritten or rotated away between polls can be missed.
+### Failure limits
+
+For a plain text log, add these fields inside `logFile` to trigger on the third failure.
+
+```json
+{
+  "contains": "Inspection failed",
+  "failureLimit": 3,
+  "resetContains": "Inspection passed"
+}
+```
+
+Only the third failure reaches the popup queue and any configured `on_detection` action.
+Further failures are ignored until a pass. A pass also clears a partial count.
+Unrelated lines leave the count unchanged. Both markers ignore case and the reset
+marker takes precedence. Replacing or truncating the file starts a new count.
+
+Omit `resetContains` to trigger every N matches. The default limit is 1.
+A reset affects future matches and leaves existing reminders pending.
+
+Python detectors can use one [FailureLimit](reminder/workflow.py) per independent
+failure type. Call `fail()` for each failed attempt, use its first true result to
+emit a match, and call `reset()` on success. For deferred automation, check
+`reached` when the action can run. Asymtek uses this for FWM with its existing
+YAML limit. DWV and terminal errors still bypass the count.
+
+A match that reaches the queue creates an incident. More matches for the same pending group increment its occurrence count. Separate groups wait in arrival order. The foreground chain completes before the next queued incident. Locks and inaccessible shares are retried. Check the tray for errors. Data overwritten or rotated away between polls can be missed.
 
 ## Link popups in Python
 

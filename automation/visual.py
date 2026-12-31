@@ -50,16 +50,34 @@ def _surface(source, width, height):
         if not bitmap or not _gdi.SelectObject(dc, bitmap):
             raise ct.WinError(ct.get_last_error())
 
-        def pixels(lines=height):
+        def pixels(lines=height, *, bgra=False):
             if not _gdi.GdiFlush():
                 raise RuntimeError("Cannot read list pixels.")
-            return ct.string_at(bits, width * lines * 4)[1::4]
+            raw = ct.string_at(bits, width * lines * 4)
+            return raw if bgra else raw[1::4]
 
         yield dc, pixels
     finally:
         _gdi.DeleteDC(dc)
         if bitmap:
             _gdi.DeleteObject(bitmap)
+
+
+def visible_strip(box, width):
+    """Capture the left edge of the list client area in top-down BGRA order."""
+    rect = w.RECT()
+    if not _user.GetClientRect(box.hwnd, ct.byref(rect)) or rect.right < width or rect.bottom <= 0:
+        raise ActionWarning("Cannot locate the task list.")
+    source = _user.GetDC(box.hwnd)
+    if not source:
+        raise ActionWarning("Cannot read the task list.")
+    try:
+        with _surface(source, width, rect.bottom) as (dc, pixels):
+            if not _gdi.BitBlt(dc, 0, 0, width, rect.bottom, source, 0, 0, SRCCOPY):
+                raise ActionWarning("Cannot capture the task list.")
+            return pixels(bgra=True)
+    finally:
+        _user.ReleaseDC(box.hwnd, source)
 
 
 def _mask(pixels, width):
@@ -98,7 +116,8 @@ def _templates(dc, pixels, width, height, font, item, row_height):
     masks = {render(_gdi.GetStockObject(DEFAULT_GUI_FONT))}
     if font:
         masks.add(render(font))
-    sizes = range(10, min(16, row_height) + 1)
+    # Allow smaller layouts and up to 150% of the original 16 px font.
+    sizes = range(8, min(24, row_height) + 1)
     for face, size, quality in product(FONT_FACES, sizes, FONT_QUALITIES):
         handle = _gdi.CreateFontW(-size, 0, 0, 0, 400, 0, 0, 0, 1, 0, 0, quality, 0, face)
         if handle:

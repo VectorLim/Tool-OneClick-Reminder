@@ -10,7 +10,8 @@ from automation import Automation
 from reminder.__main__ import Application, main
 from reminder.workflow import Node, END, run_action
 from reminder.audit import Audit
-from reminder.config import read_profile
+from reminder.config import LogFile, Profile, read_profile
+from reminder.monitor import Reader
 from reminder.incidents import DEBUG, Incidents
 
 
@@ -22,6 +23,30 @@ class ActionTests(unittest.TestCase):
         self.source = next(Path("apps").glob("*/*.json"))
         self.profile = read_profile(self.source)
         self.audit = Audit(self.folder)
+
+    def test_limit_delays_both_popup_and_detection_action(self):
+        cfg = LogFile(str(self.folder), "event.log", "FAIL", failureLimit=2, resetContains="PASS")
+        app = Application.__new__(Application)
+        app.profile = Profile("Failure", "Check", logFile=cfg)
+        app.stop = threading.Event()
+        app.controller = Mock()
+        app.incidents = Incidents(app.profile, Node("start", on_detection=Mock()))
+        reader = Reader(cfg)
+        path = self.folder / "event.log"
+        path.touch()
+        reader.poll(app.match)
+        with path.open("a") as stream:
+            for number in range(1, 4):
+                stream.write(f"FAIL {number}\n")
+                stream.flush()
+                reader.poll(app.match)
+                if number == 1:
+                    self.assertIsNone(app.incidents.current)
+                    app.controller.submit.assert_not_called()
+        self.assertEqual(app.incidents.current.line, "FAIL 2")
+        self.assertEqual(app.incidents.current.count, 1)
+        app.controller.submit.assert_called_once_with(app.run_action, "onDetection",
+                                                      app.incidents.current, app.incidents.start.on_detection)
 
     def test_disabled_in_preview_and_demo(self):
         app = Application.__new__(Application)

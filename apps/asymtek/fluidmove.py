@@ -1,20 +1,92 @@
 """Fluidmove production checks and permitted AWFC navigation."""
-from automation.windows import BM_GETCHECK, Navigation
+from automation import NavigationBlocked
+from automation.visual import visible_strip
+from automation.windows import BM_GETCHECK, LB_GETCOUNT, LB_GETTOPINDEX, Navigation
 from reminder.workflow import ActionWarning
+from . import SCRIPT
 
 MODAL = "Please click OK on the Fluidmove error dialog first, then click Confirm"
+RUN_SCRIPT = "Run Script"
+PROMPTED = "Asymtek Fluidmove - Prompted Setup"
+
+
+# Green pixels in Fluidmove's 18 x 18 completed-task bitmap (321).
+# The pending bitmap (322) has only a grey box.
+_CHECK = (
+    "             #",
+    "            ##",
+    "           ###",
+    "          ####",
+    "         ####",
+    "        ####",
+    "       ####",
+    "#     ####",
+    "##   ####",
+    "### ####",
+    "#######",
+    " #####",
+    "  ###",
+    "   #",
+)
+_CHECK_PIXELS = {(x, y) for y, line in enumerate(_CHECK) for x, char in enumerate(line) if char == "#"}
+
+
+def _checked_rows(box):
+    width = 40
+    count = box.send_message_timeout(LB_GETCOUNT)
+    if count <= 0 or box.send_message_timeout(LB_GETTOPINDEX) != 0:
+        return False
+    pixels = visible_strip(box, width)
+    if count * 18 * width * 4 > len(pixels):
+        return False
+    previous = 0
+    for index in range(count):
+        row = box.item_rect(index)
+        if row.top < previous or row.bottom - row.top < 18 or row.bottom * width * 4 > len(pixels):
+            return False
+        previous = row.bottom
+        strip = pixels[row.top * width * 4:row.bottom * width * 4]
+        green = {(i % width, i // width) for i in range(len(strip) // 4)
+                 if strip[4*i:4*i+3] == b"\x00\x80\x00"}
+        if not green:
+            return False
+        left = min(x for x, _ in green)
+        top = min(y for _, y in green)
+        if {(x - left, y - top) for x, y in green} != _CHECK_PIXELS:
+            return False
+    return True
 
 
 class Fluidmove(Navigation):
     application = "Fluidmove"
     pages = {"Run": "- Run Window", "Production": "- Production Window"}
+    dialog_parents = {RUN_SCRIPT: "Production", PROMPTED: "Production"}
     modal_warning = MODAL
-    allowed_buttons = {("Run", "return"), ("Production", "setup"),
-                       ("Production", "run"), ("Production", "runProduction")}
+    allowed_buttons = {("Run", "stop"), ("Run", "return"), ("Production", "setup"),
+                       ("Production", "setupScripts"), (RUN_SCRIPT, "promptedSetup"),
+                       (PROMPTED, "setupExit"), ("Production", "run"), ("Production", "runProduction")}
 
-    def normal_run(self):
+    def __init__(self, settings):
+        super().__init__(settings)
+        self.ids = dict(self.ids, stop=1792, go=1790)
+
+    def stop_fwm(self, guard):
+        frame = self.frame()
+
+        def verify():
+            guard()
+            if not frame or frame[1] != "Run" or self.frame() != frame or not self.normal_run(frame):
+                raise NavigationBlocked("Cannot verify wet conveyor production.")
+            go = self.control(frame, "go")
+            if not go or go.is_enabled():
+                raise NavigationBlocked("Cannot verify that production is running.")
+
+        verify()
+        self.click(frame, "stop", verify)
+
+    def normal_run(self, frame=None):
         try:
-            frame = self.frame(check_dialog=False)
+            frame = frame or self.frame(check_dialog=False)
             if not frame or frame[1] != "Run":
                 return False
             program = self.control(frame, "runProgram", "Static")
@@ -55,12 +127,17 @@ class Fluidmove(Navigation):
 
     def redirect(self, guard, record):
         try:
-            return self._redirect(guard, record)
+            frame = self._open_setup(guard, record)
+            if not frame:
+                return None
+            if self.settings.auto_start_awfc:
+                self.start_awfc(frame, guard, record)
+            return frame[2]
         except (RuntimeError, OSError) as exc:
             raise ActionWarning("Fluidmove changed or is unavailable. Check the screen and click Confirm.") from exc
 
-    def _redirect(self, guard, record):
-        frame = self.frame()
+    def _open_setup(self, guard, record, pid=None):
+        frame = self.frame(pid)
         if not frame:
             raise ActionWarning("Open one Fluidmove Run or Production Window, then click Confirm.")
         guard()
@@ -84,9 +161,53 @@ class Fluidmove(Navigation):
             frame = self.wait_for(pid, 2, guard, lambda f: self._already_reached(f, "setup"), "Setup")
             if not self.settings.auto_start_awfc:
                 record("Redirected operator to Production Window -> Setup (AWFC page). Auto-start disabled per config.")
-        if self.settings.auto_start_awfc:
-            self.start_awfc(frame, guard, record)
-        return pid
+        return frame
+
+    def open_prompted_setup(self, pid, guard, record):
+        try:
+            frame = self._open_setup(guard, record, pid)
+            if not frame or not self.settings.click_setup_in_production_window:
+                raise NavigationBlocked("Setup navigation is disabled.")
+            self.click(frame, "setupScripts", guard)
+            record("Clicked Setup Scripts 30056.")
+            script = self.wait_for(pid, 5, guard, lambda f: self.control(f, "promptedSetup"),
+                                   RUN_SCRIPT, dialog=RUN_SCRIPT)
+            self.click(script, "promptedSetup", guard)
+            record("Clicked Prompted Setup 2553.")
+            prompted = self.wait_for(pid, 5, guard, lambda f: self.control(f, "taskList", "ListBox"),
+                                     PROMPTED, dialog=PROMPTED)
+            name = self.control(prompted, "scriptName", "Static")
+            if not name or name.window_text().strip() != SCRIPT:
+                raise NavigationBlocked("Unexpected Prompted Setup script. Check Fluidmove manually.")
+            record("Prompted Setup verified. Operator controls Run to End.")
+            return prompted
+        except (RuntimeError, OSError) as exc:
+            raise NavigationBlocked("Cannot verify Prompted Setup. Check Fluidmove manually.") from exc
+
+    def exit_completed_setup(self, prompted, guard, record):
+        def ready():
+            if self.frame(prompted[2], dialog=PROMPTED) != prompted or not prompted[0].has_focus():
+                return False
+            name = self.control(prompted, "scriptName", "Static")
+            tasks = self.control(prompted, "taskList", "ListBox")
+            button = self.control(prompted, "setupExit")
+            return (name and name.window_text().strip() == SCRIPT and button and button.is_enabled()
+                    and button.window_text() == "E&xit" and tasks and tasks.is_enabled() and _checked_rows(tasks))
+
+        def verify():
+            guard()
+            if not ready():
+                raise NavigationBlocked("Prompted Setup changed before Exit.")
+
+        try:
+            if not ready():
+                return False
+            if self.click(prompted, "setupExit", verify):
+                record("All Prompted Setup tasks checked. Clicked Exit. Waiting for logged completion.")
+                return True
+            return False
+        except (OSError, RuntimeError) as exc:
+            raise NavigationBlocked("Cannot verify completed tasks. Check Prompted Setup manually.") from exc
 
     def return_to_run(self, pid, guard, record):
         try:
@@ -109,4 +230,4 @@ class Fluidmove(Navigation):
         if self.click(frame, "runProduction", guard):
             record("Clicked Run Production 1228")
         self.wait_for(pid, 5, guard, lambda f: f[1] == "Run", "Run Window")
-        record("Returned to Run Window after AWFC. Stopped without clicking Go.")
+        record("Returned to Run Window. Stopped without clicking Go.")

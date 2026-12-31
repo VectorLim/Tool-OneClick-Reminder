@@ -150,7 +150,24 @@ class Application:
                 messagebox.showerror("Shutdown logging failed", value)
             self.root.quit()
 
+    def sync_popup(self):
+        current = self.incidents.current
+        defer = False
+        if (current and not current.resolved and self.detector and not self.preview_run
+                and not self.profile.preview and not self.profile.demo):
+            # caught_up clears briefly during every read. Require it on display
+            # and resume without withdrawing an existing popup on every poll.
+            showing = self.popup.active is current and not self.popup.deferred
+            defer = not self.detector.reminder_ready() or (not showing and not self.detector.caught_up.is_set())
+        if self.popup.sync(defer=defer):
+            self.jobs.put(("shown", self.audit.show, (current,)))
+
     def tick(self):
+        if (self.detector and not self.stop.is_set() and not self.preview_run
+                and not self.profile.preview and not self.profile.demo):
+            action = self.detector.take_action()
+            if action:
+                self.controller.submit(action, self.stop, self.audit)
         for _ in range(64):
             try:
                 kind, value = (self.events if self.controls.empty() else self.controls).get_nowait()
@@ -159,10 +176,10 @@ class Application:
             if self.stop.is_set() and kind not in ("saved", "exited"):
                 continue
             self.handle(kind, value)
-            if not self.stop.is_set() and self.popup.sync():
-                self.jobs.put(("shown", self.audit.show, (self.incidents.current,)))
+            if not self.stop.is_set():
+                self.sync_popup()
         if not self.stop.is_set():
-            self.popup.sync()
+            self.sync_popup()
         elif not self.closing:
             item = self.incidents.current
             if not item or not item.saving or item.resolved:
