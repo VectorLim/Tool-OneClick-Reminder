@@ -8,22 +8,12 @@ from datetime import datetime
 
 from automation import Automation, NavigationBlocked
 from reminder.workflow import ActionWarning, FailureLimit
+from .shifts import ShiftCounter
 
 SCRIPT = "S932_Prompted Setup With Auto Flux Cal And Lookup Cam_V1"
-
-
-def failure_limit(profile):
-    # Only a single integer YAML entry is supported on the legacy x86 build.
-    path = profile.with_suffix(".yaml")
-    try:
-        lines = path.read_text(encoding="utf-8-sig").splitlines()
-    except FileNotFoundError:
-        return 3
-    entries = [line.split("#", 1)[0].strip() for line in lines]
-    match = re.fullmatch(r"fwmFailureLimit: +([1-9][0-9]*)", "\n".join(filter(None, entries)))
-    if not match:
-        raise ValueError(f"{path.name} requires one positive integer fwmFailureLimit.")
-    return int(match[1])
+L2_TEXT = ("Contact L2 to troubleshoot repeated DWV/FWM failures. "
+           "<b>Suggest to down the tool for checking.</b><br>"
+           "Automatic recovery is disabled for the rest of this shift.")
 
 
 _WEIGHT = re.compile(r"coat grid inst?ruction (\d+) unit weight\s+is (not )?within specified limits\.?")
@@ -32,6 +22,9 @@ _WEIGHT = re.compile(r"coat grid inst?ruction (\d+) unit weight\s+is (not )?with
 @dataclass
 class Settings:
     draggable = True
+    # Session-only permissions. The profile loader cannot supply these as JSON fields.
+    preview_route = None
+    preview_run_to_end = False
 
     ignoredPrograms: list
     dedupCooldownSeconds: float
@@ -43,8 +36,20 @@ class Settings:
     return_to_run_after_awfc: bool = True
     awfcFailRegex: str = ""
     fwmFailureLimit: int = 3
+    shiftStart: str = "07:00"
+    shiftHours: int = 12
+    shiftFailureLimit: int = 2
+    promptedSetupLimit: int = 2
 
     def __post_init__(self):
+        for name in ("fwmFailureLimit", "shiftFailureLimit", "promptedSetupLimit", "shiftHours"):
+            value = getattr(self, name)
+            if type(value) is not int or value <= 0:
+                raise ValueError(f"{name} must be a positive integer.")
+        if 24 % self.shiftHours:
+            raise ValueError("shiftHours must divide 24 evenly.")
+        if not isinstance(self.shiftStart, str) or not re.fullmatch(r"(?:[01][0-9]|2[0-3]):[0-5][0-9]", self.shiftStart):
+            raise ValueError("shiftStart must use HH:MM in 24-hour time.")
         if (type(self.auto_start_awfc) is not bool or type(self.click_setup_in_production_window) is not bool
                 or type(self.return_to_run_after_awfc) is not bool):
             raise ValueError("Setup, auto_start_awfc and return flags must be booleans.")
@@ -93,14 +98,51 @@ class Settings:
         return any(name.casefold() in program.casefold() for name in self.ignoredPrograms)
 
     def validate(self, profile):
+        profile.steps.setdefault("l2", {
+            "title": "L2 ASSISTANCE REQUIRED",
+            "instruction": L2_TEXT,
+        })
         log = profile.logFile
         if (log.contains is not None or log.readExisting or log.filePattern != "%Y%m%d.log"
                 or profile.correlationField or log.fileRegex or log.pollIntervalMs > 250):
             raise ValueError("Asymtek requires new lines from %Y%m%d.log, no filters and 100–250 ms polling.")
 
-    def detector(self):
+    def configure_preview(self, profile, outcome, click_awfc, click_run_to_end):
+        if outcome != "log" and ((click_awfc and (outcome or click_run_to_end))
+                                  or (click_run_to_end and outcome == "success")):
+            raise ValueError("Do not combine a simulated outcome with a real calibration or incompatible action.")
+        if click_run_to_end and outcome != "log":
+            outcome = "failure"
+        if not self.click_setup_in_production_window and outcome != "success":
+            raise ValueError("Setup navigation is disabled in this profile.")
+        self.preview_route = outcome or ("calibrate" if click_awfc else "setup")
+        self.preview_run_to_end = click_run_to_end
+        self.auto_start_awfc = click_awfc
+        if outcome == "log":
+            profile.title = "PREVIEW - " + profile.title
+            profile.steps["l2"].title = "PREVIEW - L2 REQUIRED"
+            awfc = "real start enabled" if click_awfc else "navigation only"
+            run = "asks before starting" if click_run_to_end else "manual"
+            profile.instructions[0] += f"<br>AWFC: {awfc}. Run to End: {run}."
+            self.return_to_run_after_awfc = False
+            return
+        if outcome == "success":
+            profile.title = "AWFC SUCCESS PREVIEW"
+            text = "Test Run then Run Production from the Production Window. Go will not be pressed."
+        elif outcome == "failure":
+            profile.title = "AWFC FAILURE PREVIEW"
+            text = "Open Prompted Setup. Verify Fluidmove script auto-start is off before confirming."
+        elif click_awfc:
+            text = "Start real Auto Flux Flowrate Calibration. Confirm only when the tool is ready."
+        else:
+            text = "Open AWFC Setup without starting calibration."
+        if click_run_to_end:
+            text += " Run to End will require a separate confirmation."
+        profile.instructions = [text]
+
+    def detector(self, audit=None):
         from .fluidmove import Fluidmove
-        return Detector(self, Fluidmove(self))
+        return Detector(self, Fluidmove(self), audit)
 
     def related(self, current, pending):
         if self.click_setup_in_production_window and current.correlation in ("DWV", "FWM"):
@@ -109,12 +151,24 @@ class Settings:
         return {}
 
 
+@dataclass
+class FwmAbort:
+    frame: tuple = None
+    dispatched: bool = False
+    pressed: bool = False
+    notice_until: float = 0
+    notice_dispatched: bool = False
+    acknowledged: bool = False
+    ended: bool = False
+
+
 class Detector(Automation):
-    def __init__(self, settings, ui):
+    def __init__(self, settings, ui, audit=None):
         super().__init__(settings, ui)
+        self.shift = ShiftCounter(settings, audit)
         self.armed = self.ignored = self.run_active = False
         self.last = {}
-        self._dispatched = None
+        self._recovery = None
         self._dwv_reported = False
         self._reset_fwm()
         self._cancel_watch = threading.Event()
@@ -126,29 +180,50 @@ class Detector(Automation):
     def start(self):
         self.run_active = self.armed = self.ui.normal_run()
 
+    def log_replaced(self):
+        self._reset_fwm()
+        if self._recovery:
+            self._recovery.notice_until = 0
+        self._cancel_watch.set()
+
     def match(self, line):
         failure = self.consume(line)
         if failure:
-            return {"Correlation": failure, "Failure": failure}
+            if self.shift.record(failure):
+                self._cancel_watch.set()
+                return {"Correlation": "L2", "Failure": failure, "ReminderOnly": "l2",
+                        "ShiftCounts": self.shift.summary}
+            fields = {"Correlation": failure, "Failure": failure, "ShiftCounts": self.shift.summary}
+            if self.settings.click_setup_in_production_window and self.shift.direct():
+                fields["Recovery"] = "Prompted Setup"
+            return fields
 
     def _reset_fwm(self, instruction=None):
-        # Replacing the streak also invalidates any queued Stop for the old one.
+        # Replacing the streak also invalidates any queued Abort for the old one.
         self._instruction = instruction
         self._fwm = FailureLimit(self.settings.fwmFailureLimit)
+        self._abort = None
         self._terminal_fwm = False
 
     def take_action(self):
-        streak = self._fwm
-        if not streak.reached or streak is self._dispatched or not self.caught_up.is_set():
+        if self.settings.preview_route == "log" or not self.caught_up.is_set():
             return None
-        self._dispatched = streak
+        recovery = self._recovery
+        if (recovery and not recovery.notice_dispatched and not recovery.acknowledged
+                and not recovery.ended and recovery.notice_until > time.monotonic()):
+            recovery.notice_dispatched = True
+            return lambda stop, audit: self._dismiss_abort(recovery, stop, audit)
+        request = self._abort
+        if not request or request.pressed or request.dispatched or self.shift.locked():
+            return None
+        request.dispatched = True
 
-        def stop_fwm(stop, audit):
+        def abort_fwm(stop, audit):
             def guard():
                 if (stop.is_set() or not self.caught_up.wait(.5) or stop.is_set()
-                        or self._fwm is not streak or not self.run_active
-                        or not self.armed or self.ignored):
-                    raise NavigationBlocked("FWM stop cancelled because production or monitoring changed.")
+                        or self._abort is not request or request.pressed or not self.run_active
+                        or not self.armed or self.ignored or self.shift.locked()):
+                    raise NavigationBlocked("FWM Abort cancelled because production or monitoring changed.")
 
             try:
                 # Allow Fluidmove to finish a terminal failure and flush the run end.
@@ -156,19 +231,53 @@ class Detector(Automation):
                     return
                 self.caught_up.clear()  # Require a new complete poll before moving the pointer.
                 guard()
-                audit.write(f"FWM | {self.settings.fwmFailureLimit} consecutive misses. Checking Stop.")
-                self.ui.stop_fwm(guard)
-                audit.write("FWM | Clicked Stop once. Waiting for run end or abort.")
+                audit.write(f"FWM | {self.settings.fwmFailureLimit} consecutive misses. Checking Abort.")
+                request.frame = self.ui.abort_fwm(guard)
+                audit.write("FWM | Clicked Abort 1793 once. Waiting for Fluidmove.")
             except (ActionWarning, OSError, RuntimeError) as exc:
-                audit.write(f"FWM | Automatic Stop not confirmed. Check Fluidmove. {exc}", "WARN")
+                audit.write(f"FWM | Automatic Abort not confirmed. Check Fluidmove. {exc}", "WARN")
 
-        return stop_fwm
+        return abort_fwm
+
+    def _dismiss_abort(self, request, stop, audit):
+        def guard():
+            if (not self.caught_up.wait(.5) or stop.is_set() or self._recovery is not request
+                    or request.acknowledged or request.ended or self.shift.locked()
+                    or time.monotonic() >= request.notice_until):
+                raise NavigationBlocked("Abort acknowledgement expired or run changed.")
+
+        try:
+            while not stop.wait(.1):
+                guard()
+                run = request.frame or self.ui.frame(check_dialog=False)
+                if run and run[1] == "Run" and self.ui.acknowledge_abort(run, guard):
+                    audit.write("FWM | Clicked OK on verified Run Aborted notice 30002.")
+                    return
+        except (ActionWarning, OSError, RuntimeError) as exc:
+            if not (request.acknowledged or request.ended or stop.is_set()):
+                audit.write(f"FWM | Check Abort notice manually. {exc}", "WARN")
 
     def consume(self, line):
         parts = line.split(",", 3)
         event = parts[2].strip().casefold() if len(parts) >= 3 else ""
         detail = parts[3].strip().casefold() if len(parts) == 4 else ""
-        ended = event == "production run ended" or (event == "fluidmove errors" and detail.rstrip(".") == "run aborted")
+        aborted = event == "fluidmove errors" and detail.rstrip(".") == "run aborted"
+        ended = event == "production run ended" or aborted
+        conveyor_start = event == "e116 task change" and detail in (
+            "conveyor waiting for board (production)", "conveyor received board (production)")
+        if event == "abort pressed" and self._abort:
+            self._abort.pressed = True
+        if ended and self._abort and self._abort.pressed:
+            if aborted:
+                self._abort.notice_until = time.monotonic() + 5
+            self._recovery = self._abort
+        if self._recovery:
+            if event == "fluidmove message acknowledged":
+                self._recovery.acknowledged = True
+            elif event == "production run ended":
+                self._recovery.ended = True
+            elif conveyor_start or event in ("go pressed", "run started", "current program"):
+                self._recovery = None
         reached_limit = self._fwm.reached and not self._terminal_fwm
         if ended or event in ("current program", "go pressed", "prompted setup script loaded"):
             self._reset_fwm()
@@ -179,8 +288,7 @@ class Detector(Automation):
             self._cancel_watch.set()
             self.run_active = True
             self.armed = detail.rstrip(".") == "wet run; use conveyor"
-        elif event == "e116 task change" and detail in (
-                "conveyor waiting for board (production)", "conveyor received board (production)"):
+        elif conveyor_start:
             self._reset_fwm()
             self._cancel_watch.set()
             self.run_active = self.armed = True
@@ -189,7 +297,9 @@ class Detector(Automation):
             self._cancel_watch.set()
             self.run_active = True
         elif ended:
-            self.armed = self.run_active = False
+            self.armed = False
+            # The Abort notice precedes actual run termination on Fluidmove.
+            self.run_active = bool(self._recovery and not self._recovery.ended)
             if reached_limit:
                 return "FWM"
         elif event == "prompted setup script loaded":
@@ -221,12 +331,18 @@ class Detector(Automation):
                         return
                     if self._instruction != weight[1]:
                         self._reset_fwm(weight[1])
-                    self._fwm.fail()
+                    if self._fwm.fail():
+                        if self.shift.locked():
+                            self._terminal_fwm = True
+                            return "FWM"
+                        self._abort = FwmAbort()
                     return
             # Commit at this line. Later events in this same read cannot revoke the match.
             for kind, pattern in self.settings.patterns:
                 if pattern.search(line):
                     if kind == "FWM":
+                        if self._terminal_fwm and self._fwm.reached and self.shift.locked():
+                            return
                         # The pressure fault and following summary describe the same attempt.
                         self._terminal_fwm = True
                     if kind == "DWV":
@@ -243,7 +359,7 @@ class Detector(Automation):
                     return kind
 
     def _calibration_signal(self, line, event, detail, field_count):
-        if not self.settings.awfc_failure:
+        if not self.settings.awfc_failure and self._phase not in ("opening", "prompted", "complete"):
             return False
         with self._watch_lock:
             if self._cancel_watch.is_set() or not self._phase:
@@ -263,15 +379,20 @@ class Detector(Automation):
             if detail.startswith(("calibrating coat grid instruction ", "flux calibration succeeded.")):
                 self._phase = "awfc"
                 return True
-            if self.settings.awfc_failure.search(line):
+            if self.settings.awfc_failure and self.settings.awfc_failure.search(line):
                 self._phase = "failed"
                 return True
         return False
 
-    def _start_awfc_watcher(self, pid, cancel, stop, record):
+    def _open_prompted_setup(self, pid, guard, record):
+        prompted = self.ui.open_prompted_setup(pid, guard, record)
+        self.shift.record("Prompted Setup")
+        return prompted
+
+    def _start_awfc_watcher(self, pid, cancel, stop, record, prompted=None):
         thread = threading.Thread(
             target=self._watch_awfc_and_return,
-            args=(pid, cancel, stop, record),
+            args=(pid, cancel, stop, record, prompted),
             name="awfc-return",
             daemon=True,
         )
@@ -282,6 +403,13 @@ class Detector(Automation):
         saw_progress = saw_results = False
         while not cancelled():
             dialogs = self.ui.dialogs(pid)
+            if self.settings.preview_route == "log":
+                # Only an injected failure can drive this route. Never infer success from live dialogs.
+                if not dialogs and self._phase == "failed":
+                    self.ui.preview_start(pid)
+                    return "failed"
+                stop.wait(.15)
+                continue
             if "FLUX VALVE FLOWRATE CALIBRATION" in dialogs:
                 saw_progress = True
             if "AUTO CALIBRATION RESULTS" in dialogs:
@@ -303,7 +431,7 @@ class Detector(Automation):
                 return None
             stop.wait(.15)
 
-    def _watch_awfc_and_return(self, pid, cancel, stop, record):
+    def _watch_awfc_and_return(self, pid, cancel, stop, record, prompted=None):
         def cancelled():
             return stop.is_set() or cancel.is_set() or self.run_active
 
@@ -318,9 +446,9 @@ class Detector(Automation):
             if self._phase != "opening":
                 raise NavigationBlocked("AWFC retried or changed. Recovery stopped.")
 
-        record("Watching for AWFC completion.")
+        record("Watching for Prompted Setup completion." if prompted else "Watching for AWFC completion.")
         try:
-            outcome = self._wait_for_awfc(pid, cancelled, stop, record)
+            outcome = "prompted" if prompted else self._wait_for_awfc(pid, cancelled, stop, record)
             if not outcome:
                 return
             guard()
@@ -330,7 +458,8 @@ class Detector(Automation):
                         return
                     self._phase = "opening"
                 record("AWFC failure summary observed and calibration dialogs cleared.")
-                prompted = self.ui.open_prompted_setup(pid, recovery_guard, record)
+                prompted = self._open_prompted_setup(pid, recovery_guard, record)
+            if prompted:
                 if not self.settings.return_to_run_after_awfc:
                     record("Automatic return after Prompted Setup is disabled.")
                     return
@@ -410,13 +539,56 @@ class Detector(Automation):
             raise ActionWarning("Production is active or restarted. Wait for the run to end, then click Confirm.")
 
     def on_confirm(self, context, guard, record, stop):
+        route = self.settings.preview_route
+        if route and route != "log":
+            guard()
+            frame = self.ui.preview_start()
+            record(f"Machine preview: {route}. Run to End opt-in: {self.settings.preview_run_to_end}.")
+            if route == "success":
+                if frame[1] != "Production":
+                    raise NavigationBlocked("Open Production Window to test the return to Run.")
+                self.ui.return_to_run(frame[2], guard, record)
+                return
+            if route == "failure":
+                self.ui.open_prompted_setup(frame[2], guard, record)
+                return
+            self.ui.redirect(guard, record, frame[2])
+            return
+        if self.shift.locked():
+            record("L2 assistance required. No further recovery this shift.")
+            return
+        preview_pid = None
+        if route == "log":
+            guard()
+            preview_pid = self.ui.preview_start()[2]
+        recovery = self._recovery
+        direct = self.settings.click_setup_in_production_window and self.shift.direct()
         with self._watch_lock:
             self._cancel_watch.set()
             self._cancel_watch = cancel = threading.Event()
             self._script_loaded = False
-            self._phase = "awfc" if self.settings.awfc_failure else None
+            self._phase = "opening" if direct else "awfc" if self.settings.awfc_failure else None
         try:
-            pid = self.ui.redirect(guard, record)
+            if direct:
+                def recovery_guard():
+                    guard()
+                    if (cancel.is_set() or self._phase != "opening"
+                            or self._recovery is not recovery or (recovery and not recovery.ended)):
+                        raise NavigationBlocked("Recovery changed. Check Fluidmove.")
+
+                recovery_guard()
+                pid = recovery.frame[2] if recovery and recovery.frame else preview_pid
+                prompted = self._open_prompted_setup(pid, recovery_guard, record)
+                self._recovery = None
+                self._start_awfc_watcher(prompted[2], cancel, stop, record, prompted)
+                return
+            if preview_pid:
+                pid = self.ui.redirect(guard, record, preview_pid)
+            elif recovery and recovery.frame:
+                pid = self.ui.redirect(guard, record, recovery.frame[2])
+            else:
+                pid = self.ui.redirect(guard, record)
+            self._recovery = None
         except Exception:
             cancel.set()
             raise

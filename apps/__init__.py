@@ -3,9 +3,9 @@ from apps import asymtek
 from reminder.workflow import END, Node
 
 
-def settings(data, path):
+def settings(data):
     if "asymtek" in data:
-        return asymtek.Settings(**data.pop("asymtek"), fwmFailureLimit=asymtek.failure_limit(path))
+        return asymtek.Settings(**data.pop("asymtek"))
     return None
 
 

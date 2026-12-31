@@ -40,9 +40,6 @@ def package(exe, profile, output):
     with ZipFile(temp, "w", ZIP_DEFLATED) as archive:
         archive.write(exe, EXE)
         archive.write(profile, profile.name)
-        limits = profile.with_suffix(".yaml")
-        if profile.parent.name == "asymtek" and limits.is_file():
-            archive.write(limits, limits.name)
         for script in ("scheduling/Install.cmd", "scheduling/Host-Reminder.ps1"):
             archive.write(ROOT / script, script)
     temp.replace(target)

@@ -1,4 +1,6 @@
 """Fluidmove production checks and permitted AWFC navigation."""
+import ctypes
+
 from automation import NavigationBlocked
 from automation.visual import visible_strip
 from automation.windows import BM_GETCHECK, LB_GETCOUNT, LB_GETTOPINDEX, Navigation
@@ -8,6 +10,14 @@ from . import SCRIPT
 MODAL = "Please click OK on the Fluidmove error dialog first, then click Confirm"
 RUN_SCRIPT = "Run Script"
 PROMPTED = "Asymtek Fluidmove - Prompted Setup"
+ABORT_NOTICE = "FLUIDMOVE Message: 30002"
+
+
+def _caption(control):
+    # Child captions from another process need WM_GETTEXT, as in dump_awfc.
+    buf = ctypes.create_unicode_buffer(256)
+    control.send_message_timeout(0x000D, len(buf), ctypes.addressof(buf))
+    return buf.value.strip()
 
 
 # Green pixels in Fluidmove's 18 x 18 completed-task bitmap (321).
@@ -60,17 +70,30 @@ def _checked_rows(box):
 class Fluidmove(Navigation):
     application = "Fluidmove"
     pages = {"Run": "- Run Window", "Production": "- Production Window"}
-    dialog_parents = {RUN_SCRIPT: "Production", PROMPTED: "Production"}
+    dialog_parents = {RUN_SCRIPT: "Production", PROMPTED: "Production", ABORT_NOTICE: "Run"}
     modal_warning = MODAL
-    allowed_buttons = {("Run", "stop"), ("Run", "return"), ("Production", "setup"),
+    allowed_buttons = {("Run", "abort"), (ABORT_NOTICE, "abortOK"), ("Run", "return"), ("Production", "setup"),
                        ("Production", "setupScripts"), (RUN_SCRIPT, "promptedSetup"),
                        (PROMPTED, "setupExit"), ("Production", "run"), ("Production", "runProduction")}
 
     def __init__(self, settings):
         super().__init__(settings)
-        self.ids = dict(self.ids, stop=1792, go=1790)
+        self.ids = dict(self.ids, stop=1792, abort=1793, abortOK=1, go=1790)
+        if settings.preview_run_to_end:
+            self.ids["runToEnd"] = 2512
+            self.allowed_buttons = self.allowed_buttons | {(PROMPTED, "runToEnd")}
 
-    def stop_fwm(self, guard):
+    def preview_start(self, pid=None):
+        frame = self.frame(pid)
+        if not frame:
+            raise NavigationBlocked("Open one unobstructed Fluidmove window for preview.")
+        if frame[1] == "Run":
+            go, stop = self.control(frame, "go"), self.control(frame, "stop")
+            if not go or not go.is_enabled() or not stop or stop.is_enabled():
+                raise NavigationBlocked("Cannot verify an idle Run Window. Check Fluidmove before preview.")
+        return frame
+
+    def abort_fwm(self, guard):
         frame = self.frame()
 
         def verify():
@@ -82,7 +105,28 @@ class Fluidmove(Navigation):
                 raise NavigationBlocked("Cannot verify that production is running.")
 
         verify()
-        self.click(frame, "stop", verify)
+        self.click(frame, "abort", verify)
+        return frame
+
+    def acknowledge_abort(self, run, guard):
+        notice = self.frame(run[2], dialog=ABORT_NOTICE)
+        if not notice:
+            return False
+
+        def verify():
+            guard()
+            dialog, _, pid = notice
+            if self.frame(pid, dialog=ABORT_NOTICE) != notice or dialog.owner() != run[0].hwnd:
+                raise NavigationBlocked("Abort notice changed.")
+            buttons = [b for b in dialog.descendants(class_name="Button") if b.is_visible()]
+            labels = [_caption(s) for s in dialog.descendants(class_name="Static") if s.is_visible()]
+            if (len(buttons) != 1 or buttons[0].control_id() != 1 or buttons[0].process_id() != pid
+                    or _caption(buttons[0]).casefold() not in ("&ok", "ok")
+                    or [label for label in labels if label] != ["Run Aborted."]):
+                raise NavigationBlocked("Unexpected Abort message or buttons. Review Fluidmove manually.")
+
+        verify()
+        return self.click(notice, "abortOK", verify)
 
     def normal_run(self, frame=None):
         try:
@@ -125,9 +169,9 @@ class Fluidmove(Navigation):
         self.double_click_item(frame, "setupList", "Setup", "Auto Flux Flowrate Calibration", guard)
         record("Started Auto Flux Flowrate Calibration from Setup list 1167.")
 
-    def redirect(self, guard, record):
+    def redirect(self, guard, record, pid=None):
         try:
-            frame = self._open_setup(guard, record)
+            frame = self._open_setup(guard, record, pid)
             if not frame:
                 return None
             if self.settings.auto_start_awfc:
@@ -147,7 +191,11 @@ class Fluidmove(Navigation):
         if not frame:
             raise ActionWarning("Fluidmove changed. Check the screen and click Confirm.")
         if frame[1] == "Run":
-            if self.click(frame, "return", guard):
+            def preview_guard():
+                guard()
+                self.preview_start(pid)
+
+            if self.click(frame, "return", preview_guard if self.settings.preview_route else guard):
                 record("Clicked Return 1797")
             frame = self.wait_for(pid, 5, guard, lambda f: f[1] == "Production", "Production Window")
         if self.setup_visible(frame):
@@ -179,10 +227,38 @@ class Fluidmove(Navigation):
             name = self.control(prompted, "scriptName", "Static")
             if not name or name.window_text().strip() != SCRIPT:
                 raise NavigationBlocked("Unexpected Prompted Setup script. Check Fluidmove manually.")
-            record("Prompted Setup verified. Operator controls Run to End.")
+            if self.settings.preview_run_to_end:
+                self._preview_run_to_end(prompted, guard, record)
+            else:
+                record("Prompted Setup verified. Operator controls Run to End.")
             return prompted
         except (RuntimeError, OSError) as exc:
             raise NavigationBlocked("Cannot verify Prompted Setup. Check Fluidmove manually.") from exc
+
+    def _preview_run_to_end(self, prompted, guard, record):
+        def verify():
+            guard()
+            if self.frame(prompted[2], dialog=PROMPTED) != prompted:
+                raise NavigationBlocked("Prompted Setup changed before Run to End.")
+            name = self.control(prompted, "scriptName", "Static")
+            tasks = self.control(prompted, "taskList", "ListBox")
+            button = self.control(prompted, "runToEnd")
+            if not (name and name.window_text().strip() == SCRIPT and tasks and tasks.is_enabled()
+                    and tasks.send_message_timeout(LB_GETCOUNT) > 0 and button and button.is_enabled()
+                    and button.window_text() == "&Run to End"):
+                raise NavigationBlocked("Cannot verify Run to End. Check the script and tasks.")
+
+        verify()
+        answer = ctypes.windll.user32.MessageBoxW(
+            None, "Run to End starts the real setup script. Review the Fluidmove instructions, "
+            "check the air-cap tubing and confirm the machine is ready. Start now?",
+            "OneClick preview - Run to End", 0x10000 | 0x100 | 0x30 | 0x04)
+        if answer != 6:  # IDYES, default No
+            record("Run to End cancelled by operator.")
+            return
+        verify()
+        self.click(prompted, "runToEnd", verify)
+        record("Preview clicked Run to End 2512 after operator confirmation.")
 
     def exit_completed_setup(self, prompted, guard, record):
         def ready():

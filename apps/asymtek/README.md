@@ -9,16 +9,18 @@ Automates operator reminders and Fluidmove UI navigation on Nordson ASYMTEK Spra
 1. **Log Monitoring (`C:\FmXP\log\YYYYMMDD.log`)**
    - Tails today's log from EOF with midnight rollover (`200 ms` polling).
    - Only armed during **Normal Production Mode** (`Wet run; Use conveyor` and non-`PASSTHRU` program).
+   - On detected same-day log replacement or truncation, skips the file's existing contents and clears the FWM streak. Fresh lines already in the replacement can also be skipped. Normal daily rollover still reads from the beginning.
    - Counts consecutive FWM misses and monitors DWV and terminal FWM errors.
 2. **Operator Reminder Pop-Up**
    - A failure stays pending until the log is caught up, production has ended or aborted, and one enabled Fluidmove Run or Production window is visible without a blocking dialog. An acknowledgement alone cannot release the reminder. If production resumes or a dialog returns, the reminder hides and keeps the pending incident.
    - Shows an always-on-top reminder (`DWV FAILED` or `FWM FAILED`) with a **Confirm** button.
    - In [asymtek-awfc.json](./asymtek-awfc.json), use `{Failure}` in `title` or `instruction` for the detected type, `{Line}` for the matched log line and `{Path}` for its file. The title `{Failure|DWV / FWM} FAILED` uses the fallback in preview. See [text formatting](../../README.md#text-formatting) for custom fields.
 3. **Redirect & AWFC Start (on Confirm)**
-   - Confirm requires a fresh log poll and rechecks the window before navigation. Stop evidence is `Production Run Ended` or `Fluidmove Errors,Run Aborted.`. A board-level `Run Finished` does not release the guard. If blocked, confirm again after the operator has verified the machine state.
+   - Confirm requires a fresh log poll and rechecks the window before navigation. A limit Abort requires `Production Run Ended`. Other incidents also accept `Fluidmove Errors,Run Aborted.`. A board-level `Run Finished` does not release the guard. If blocked, confirm again after the operator has verified the machine state.
    - Clicks **`Return` (`id=1797`)** on `Run Window` -> waits for `Production Window`.
    - Clicks **`Setup` (`id=1241`)** -> waits for `Setup Scripts` (`30056`) and Setup `ListBox` (`1167`).
-   - When `auto_start_awfc: true` in [asymtek-awfc.json](./asymtek-awfc.json), selects and double-clicks **`Auto Flux Flowrate Calibration`** in `ListBox` `1167`.
+   - The first DWV or FWM failure, including a limit Abort, follows normal AWFC. At the configured shift threshold OneClick bypasses AWFC and opens Setup Scripts -> Prompted Setup. The operator starts the script. Keep Fluidmove script auto-start off.
+   - Before the shift threshold, when `auto_start_awfc: true` in [asymtek-awfc.json](./asymtek-awfc.json), selects and double-clicks **`Auto Flux Flowrate Calibration`** in `ListBox` `1167`.
    - For custom-drawn rows, [Windows accessibility](../../automation/accessibility.py) checks the label and screen location independently of font. If these are unavailable, [visual matching](../../automation/visual.py) checks the complete label against the visible rows. Keep the list uncovered and the whole label visible. The app checks again before double-clicking and stops if the match is missing, ambiguous or moves. It never assumes calibration is the first row.
    - A blank capture means no row detail was detected. Zero matches with visible detail means no full label matched the tested fonts and smoothing modes. For troubleshooting, photograph the full error including the row height and first three label dimensions.
 4. **Post-AWFC Return to `Run Window`**
@@ -28,25 +30,119 @@ Automates operator reminders and Fluidmove UI navigation on Nordson ASYMTEK Spra
 
 ---
 
-## DWV and FWM retries
+## Offline Windows replay
 
-Edit [asymtek-awfc.yaml](./asymtek-awfc.yaml) next to the JSON and restart OneClick.
-The file accepts one positive decimal integer entry and optional # comments.
-Older installations without this file default to three.
+From the repository root use 32-bit Python. The simulator writes timestamped
+sample events and runs OneClick's reader, popup and action workers against
+local Win32 controls. It never launches Fluidmove. It simulates window
+discovery, focus, pointer input and custom list accessibility. Physical
+stopping, vendor rendering and calibration remain unverified.
 
-```yaml
-fwmFailureLimit: 3
+```powershell
+.venv\Scripts\python.exe -m tests.asymtek_offline
+.venv\Scripts\python.exe -m tests.asymtek_offline --interactive dwv
+.venv\Scripts\python.exe -m tests.asymtek_offline --interactive fwm
+.venv\Scripts\python.exe -m tests.asymtek_offline --awfc-success
+.venv\Scripts\python.exe -m tests.asymtek_offline --interactive dwv --awfc-success
+.venv\Scripts\python.exe -m tests.asymtek_offline --show fwm --awfc-success
 ```
 
-**FWM** uses the [shared failure limit](../../README.md#failure-limits) to count out-of-limits measurements for the current coat grid instruction.
+With no arguments the replay tests a two-miss override without a notice,
+a terminal fault ending before Abort, a sustained FWM streak with an Abort
+notice, and DWV with the native error open past run end. The last two routes
+reach Prompted Setup after simulated AWFC failure in separate test shifts.
+Neither presses Run to End. In interactive mode dismiss DWV, wait for the
+reminder and press Confirm. Close the simulator at Prompted Setup. Operator
+steps time out after ten minutes. Visible tests use a standard list box.
+The unattended DWV test also exercises owner-drawn row lookup.
+
+Use `--show` for automatic acknowledgement and confirmation. With
+`--awfc-success`, FWM or DWV leads to Auto Calibration Results.
+Click OK in interactive mode. Unattended tests hold the dialog for one
+second and reject early navigation. Both modes require Run -> Run Production,
+verification of Run Window and no Go click. The simulator then closes.
+
+Each run creates `.build-tools/asymtek-offline/<timestamp>/<scenario>/`
+with a local JSON profile, `FmXP/log/YYYYMMDD.log`, OneClick audit log and
+`events.txt`. The machine log reproduces selected sample events only.
+
+## DWV and FWM retries
+
+Edit the existing `asymtek` object in [asymtek-awfc.json](./asymtek-awfc.json)
+and restart OneClick. Keep the other settings and control IDs. The five
+settings below use these defaults when omitted.
+
+```json
+{
+  "fwmFailureLimit": 3,
+  "shiftStart": "07:00",
+  "shiftHours": 12,
+  "shiftFailureLimit": 2,
+  "promptedSetupLimit": 2
+}
+```
+
+### Shift escalation
+
+OneClick uses the tool PC's local time at detection. The default day shift
+runs from 07:00 until 19:00 and the night shift from 19:00 until 07:00.
+A failure exactly at a boundary belongs to the new shift. Set `shiftStart`
+to HH:MM and `shiftHours` to a positive whole number dividing 24 evenly.
+Both limits below are positive integers.
+
+- `shiftFailureLimit` counts distinct DWV and FWM failures together after
+  duplicate filtering. Individual FWM misses still use `fwmFailureLimit`.
+  With the defaults the first incident uses AWFC, including after Abort.
+  From the second incident, Confirm opens Prompted Setup directly.
+- `promptedSetupLimit` counts verified Prompted Setup openings by OneClick,
+  including recovery after failed AWFC. Failed navigation and preview tests
+  do not count. Script completion is not required. The normal operator
+  checks and manual Run to End still apply.
+- After the second verified opening, each further failure shows **L2 ASSISTANCE
+  REQUIRED**. Acknowledging it takes no action. Automatic Abort, dialog
+  acknowledgement and navigation are suppressed until the next shift.
+  An FWM streak reaching the limit in this state raises L2 immediately.
+- The daily OneClick audit records `SHIFT` entries with the local shift start
+  and combined failures/verified setups. Keep these logs in place across
+  restarts. The night shift carries across midnight without replaying old
+  Fluidmove records. Demo and preview sessions do not change these counts.
+
+Example with successful first AWFC: failure 1 uses AWFC, failures 2 and 3
+open Prompted Setup, then failure 4 requests L2. If AWFC on failure 1
+already led to Prompted Setup, failure 3 requests L2.
+
+The reminder shows separate shift totals such as **DWV: 1   FWM: 2**.
+An FWM streak counts as one incident. L2 reminders include “Suggest to down
+the tool for checking.” Production restores the totals from the current
+shift's OneClick audit entries, including across midnight.
+
+### Per-run detection
+
+While automatic recovery is enabled, **FWM** uses the [shared failure limit](../../README.md#failure-limits) to count out-of-limits measurements for the current coat grid instruction.
 Pressure adjustments and repeat messages add nothing. A pass, new calculation,
 program change or new run clears the count. At the limit OneClick waits half
-a second and requires another complete log poll. It attempts Stop (1792) once
+a second and requires another complete log poll. It attempts Abort (1793) once
 only on a clear wet conveyor Run window with a permitted recipe, disabled Go
-and enabled Stop. If blocked, check Fluidmove and the daily log manually.
+and enabled Abort. If blocked, check Fluidmove and the daily log manually.
 It never retries the click or presses Go. A successful retry clears the request.
 A terminal pressure or calibration error still raises a failure even before
-the limit. Run end or abort after a limit stop releases the AWFC reminder.
+the limit.
+
+At the limit, a logged `ABORT pressed` suppresses a duplicate click if
+the operator got there first. If followed by `Fluidmove Errors,Run Aborted.`,
+OneClick allows five seconds to verify **FLUIDMOVE Message: 30002**.
+It checks the Run Window owner, process, unique enabled dialog, exact
+`Run Aborted.` text and single OK button (1) before clicking once. A changed,
+unknown or ambiguous prompt stays with the operator. An acknowledgement,
+restart or run end cancels the queued click. No notice is required if
+`Production Run Ended` arrives directly. After run end and operator Confirm,
+OneClick uses the same shift escalation rule as DWV.
+
+REA resource 30002 and the call at 0x74A1F3 match the Dec 21 log's
+`fminterp.cpp` line 16944. Resource 30261 gives the message title pattern.
+The Dec 21 log shows acknowledgement before production ended. The actual
+30002 screen has not been captured. The expected dialog layout was tested
+with local Win32 controls only.
 
 **DWV** leaves the native dialog to the operator. Dismiss it first. OneClick
 waits for run end or abort and a clear window. The delayed Result=FAIL
@@ -58,7 +154,7 @@ recovered after three or more misses, so a limit of three can interrupt a
 later recovery. Both Dec 2 DWV errors had delayed acknowledgements.
 REA 6.4.0 opened the supplied x86 executable. Disassembly shows the repeat
 jump at 0x6D607A returning via 0x6D3E85 to the counter check at 0x6D3E98.
-The YAML controls OneClick only. Verify the running control states on the
+The JSON profile controls OneClick only. Verify the running control states on the
 target build before production use.
 
 ## Prompted Setup after an AWFC failure
@@ -78,8 +174,9 @@ read or change this machine setting.
 | `awfcFailRegex` | AWFC following a confirmed DWV/FWM reminder with Setup navigation enabled | Latch the failure summary. After observing the progress window and verifying all dialogs have cleared without results, open Setup → Setup Scripts → Prompted Setup in the original Fluidmove process. |
 | `return_to_run_after_awfc` | After verifying the Prompted Setup dialog and task list | Click Exit when every task is checked. Wait for the three-field completion event and all dialogs to close, then use Run → Run Production and verify Run Window. |
 
-The operator owns script execution and all dialog acknowledgements. The
-reminder never clicks Run to End, Done, OK, or Go. With automatic return
+In production the operator starts scripts and acknowledges all dialogs except
+the verified FWM Abort notice. Only a manual preview with `--click-run-to-end`
+and a separate Yes confirmation can click Run to End. OneClick never clicks Done or Go. With automatic return
 disabled, routing stops at Prompted Setup. With the failure rule empty, the
 original calibration-results workflow remains active.
 Recovery does not apply to a standalone calibration outside the reminder's
@@ -182,6 +279,7 @@ log rule is inferred from these captures.
 
 | Screen / Dialog | Control / Title | `control_id` | Class | Notes |
 |:---|:---|:---|:---|:---|
+| `Run Window` | Abort | `1793` | `Button` | Once per verified FWM streak |
 | `Run Window` | `Return` icon | `1797` | `Button` | Exits to `Production Window` |
 | `Run Window` | Active program | `1310` | `Static` | Checked against `ignoredPrograms` |
 | `Run Window` | `Wet` / `Use Conveyor` | `1354` / `1356` | `Button` | `BM_GETCHECK == 1` in Normal Production |
@@ -222,7 +320,7 @@ log rule is inferred from these captures.
 
 ### Field notes: identifying AWFC in Setup (2026-12-22)
 
-The operator confirmed that `--preview-run` worked on the tool PC with the build that combined Windows accessibility and expanded visual matching. **No OCR installation or manual row selection was needed.** The build did not log which lookup succeeded, so the field test verifies the combined approach, not either method in isolation.
+The current build requires `--click-awfc` for the double-click. The operator confirmed that `--preview-run` worked on the tool PC with the earlier build that combined Windows accessibility and expanded visual matching. **No OCR installation or manual row selection was needed.** The build did not log which lookup succeeded, so the field test verifies the combined approach, not either method in isolation.
 
 | Observation | What it means |
 |---|---|
@@ -251,14 +349,66 @@ The preview title `DWV / FWM FAILED` is intentional: the synthetic incident has 
 ```
 
 ### Testing on the Tool PC
-- **UI-only preview (no clicks / no machine actions):**
-  ```cmd
-  OneClickReminder.exe --preview
-  ```
-- **Live automation test:** Simulates the failure without monitoring the log. Confirm triggers real clicks and can start AWFC and return to `Run Window`. Use only when safe to operate the machine; log-based restart detection is inactive.
-  ```cmd
-  OneClickReminder.exe --preview-run
-  ```
+
+Exit the existing OneClick instance before each test. Plain `--preview` is
+display only. **Machine previews perform real navigation after Confirm.**
+Start on an unobstructed Production Window with the tool idle. For Setup
+routes an idle Run Window with enabled Go and disabled Stop also works.
+Verify Fluidmove script auto-start is off before testing Prompted Setup.
+
+| Command | Action |
+|---|---|
+| `OneClickReminder.exe --preview` | Display the sample popup only. |
+| `OneClickReminder.exe --preview-run` | Open Setup and stop before AWFC. |
+| `OneClickReminder.exe --preview --awfc-success` | Run -> Run Production and verify Run Window. Never click Go. |
+| `OneClickReminder.exe --preview --awfc-failure` | Setup -> Setup Scripts -> Prompted Setup. Leave Run to End to the operator. |
+| `OneClickReminder.exe --preview --click-awfc` | Open Setup and double-click AWFC. This starts real calibration. |
+| `OneClickReminder.exe --preview --awfc-failure --click-run-to-end` | Open Prompted Setup and verify the script. Review instructions and tubing. Yes starts the real script. No leaves it open. |
+
+These Asymtek flags also work alone or with `--preview-run`. The Run to End
+flag implies the failure route. Test one route per launch. Neither start
+action is enabled by the production JSON during preview. OneClick does not
+disable Fluidmove's own buttons. There is no log monitoring, result watcher,
+or production restart detection in these tests. The success and failure
+flags select a route without claiming a calibration actually ran.
+
+### Injecting failures
+
+Keep one listener running in a writable extracted Asymtek folder. Use the
+same folder for every injection. Start with an idle, unobstructed Fluidmove
+window and script auto-start off. Check the tray status for **Listening**
+before injecting. The listener shares the production instance lock.
+
+```powershell
+.\OneClickReminder.exe --preview-log
+```
+
+Both start clicks are off by default. Add `--click-awfc` to this startup
+command to start real calibration on Confirm. Add `--click-run-to-end`
+to allow the separate Yes/No prompt for each real script start. Both can
+be used together. These flags do not disable Fluidmove's own controls.
+
+Run each command separately in another PowerShell window. Wait for each
+step to finish. The following example assumes the default JSON thresholds.
+
+| Command | Expected response |
+|---|---|
+| `.\OneClickReminder.exe --inject dmv` | DWV reminder. Confirm to reach AWFC Setup. `dwv` also works. |
+| `.\OneClickReminder.exe --inject awfc-failure` | After Setup opens, simulate the failure summary. Once dialogs clear, Prompted Setup opens. Close it when finished. |
+| `.\OneClickReminder.exe --inject fwm` | Confirm to open Prompted Setup directly. Close it when finished. |
+| `.\OneClickReminder.exe --inject fwm` | L2 only with DWV: 1 and FWM: 2. No more recovery for this preview shift. |
+
+Each injector appends timestamped sample records to
+`preview\fluidmove\YYYYMMDD.log` beside the EXE and exits. It accepts no
+click flags. FWM writes the configured number of misses and a synthetic
+run end. Preview never sends Abort, acknowledges a native notice, or returns
+to production automatically. It ignores the production log, including real
+AWFC outcomes. Use the failure injection only after the AWFC step is ready.
+Repeated DWV events within the JSON cooldown are deduplicated.
+
+Preview audit files are in `preview\audit`. Exit the listener via the tray
+and restart for fresh counters. Existing preview lines are skipped on startup.
+Preview events never contribute to production shift counts.
 
 ## Read-only AWFC screen inspection
 

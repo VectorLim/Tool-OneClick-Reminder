@@ -79,5 +79,7 @@ class Audit:
                            Provider="Logfile", EventId=0, RecordId=incident.number,
                            Correlation=incident.correlation, Occurrences=incident.count, Tasks=tasks,
                            Chain=incident.chain, Step=incident.step)
+            if "ShiftCounts" in incident.fields:
+                details["ShiftCounts"] = incident.fields["ShiftCounts"]
             message += " | Details=" + json.dumps(details, separators=(",", ":"))
         self.write(message + " | State=OFF", "INFO" if action == "RESOLVED" else "WARN")

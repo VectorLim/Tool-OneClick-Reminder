@@ -1,6 +1,6 @@
 {
   "title": "{Failure|DWV / FWM} FAILED",
-  "instruction": "Perform <b>Auto Flux Flowrate Calibration (AWFC)</b> before resuming production.<br>press <b>Confirm</b> to continue.",
+  "instruction": "Perform <b>{Recovery|Auto Flux Flowrate Calibration (AWFC)}</b> before resuming production.<br>Press <b>Confirm</b> to continue.",
   "requireWwid": false,
   "logFile": {
     "directory": "C:\\FmXP\\log",
@@ -10,6 +10,11 @@
     "readExisting": false
   },
   "asymtek": {
+    "fwmFailureLimit": 3,
+    "shiftStart": "07:00",
+    "shiftHours": 12,
+    "shiftFailureLimit": 2,
+    "promptedSetupLimit": 2,
     "ignoredPrograms": ["PASSTHRU"],
     "dedupCooldownSeconds": 5,
     "dwvFailRegexes": [

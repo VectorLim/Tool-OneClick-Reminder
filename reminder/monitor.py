@@ -92,8 +92,14 @@ class Reader:
             identity = (path, stat.st_dev, stat.st_ino, stat.st_ctime_ns)
             if identity != self.identity or stat.st_size < self.offset:
                 first = self.identity is None
+                replaced = self.detector and self.path == path
                 self.reset()
                 self.path, self.identity = path, identity
+                if replaced:
+                    # A restored daily file may replay historical FWM misses and Abort events.
+                    self.detector.log_replaced()
+                    self.offset = stat.st_size
+                    return
                 if first and not self.detector and not self.cfg.readExisting:
                     self.offset = stat.st_size
                     return

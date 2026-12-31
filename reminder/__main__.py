@@ -24,12 +24,16 @@ class Application:
     def __init__(self, root, name, profile, audit, startup, start, preview_run=False):
         self.root, self.profile, self.audit = root, profile, audit
         self.preview_run = preview_run
+        if preview_run and profile.app and not profile.app.preview_route:
+            profile.app.configure_preview(profile, None, False, False)
         self.controller = ThreadPoolExecutor(max_workers=1, thread_name_prefix="machine")
         self.events = queue.Queue(512)
         self.controls = queue.SimpleQueue()
         self.jobs = queue.Queue()
         self.stop = threading.Event()
-        self.detector = profile.app.detector() if profile.app else None
+        log_preview = bool(profile.app and profile.app.preview_route == "log")
+        production = not (preview_run or profile.preview or profile.demo or log_preview)
+        self.detector = profile.app.detector(audit if production else None) if profile.app else None
         if self.detector:
             start = self.detector.workflow(audit, self.stop, preview_run=preview_run)
         self.closing = False
@@ -38,7 +42,7 @@ class Application:
         self.incidents = Incidents(profile, start)
         self.popup = Popup(root, self.incidents, self.confirm)
         self.tray = Tray(name, lambda kind, value=None: self.controls.put((kind, value)),
-                         profile.demo or profile.preview or preview_run)
+                         not production)
         threading.Thread(target=self.writer, daemon=True).start()
         self.jobs.put(("started", audit.start, (startup,)))
         root.after(20, self.tick)
@@ -153,7 +157,7 @@ class Application:
     def sync_popup(self):
         current = self.incidents.current
         defer = False
-        if (current and not current.resolved and self.detector and not self.preview_run
+        if (current and current.node.action and not current.resolved and self.detector and not self.preview_run
                 and not self.profile.preview and not self.profile.demo):
             # caught_up clears briefly during every read. Require it on display
             # and resume without withdrawing an existing popup on every poll.
@@ -189,26 +193,55 @@ class Application:
 
 
 def main():
-    parser = argparse.ArgumentParser()
+    parser = argparse.ArgumentParser(allow_abbrev=False)
     parser.add_argument("--demo", action="store_true")
     parser.add_argument("--preview", action="store_true")
     parser.add_argument("--preview-run", action="store_true",
                         help="Simulate one log match and run real configured actions without monitoring.")
+    outcome = parser.add_mutually_exclusive_group()
+    parser.add_argument("--preview-log", action="store_true", help="Listen for injected Asymtek events with real navigation.")
+    parser.add_argument("--inject", type=str.lower, choices=("dwv", "dmv", "fwm", "awfc-failure"),
+                        help="Append one synthetic event to the isolated Asymtek preview log and exit.")
+    outcome.add_argument("--awfc-success", dest="outcome", action="store_const", const="success")
+    outcome.add_argument("--awfc-failure", dest="outcome", action="store_const", const="failure")
+    parser.add_argument("--click-awfc", action="store_true")
+    parser.add_argument("--click-run-to-end", action="store_true")
     commands = parser.add_mutually_exclusive_group()
     commands.add_argument("--install", nargs="?", type=int, const=windows.DEFAULT_CHECK_MINUTES,
                           metavar="MINUTES", help="Register logon and periodic checks (default: %(const)s minutes).")
     for action in ("disable", "check", "stop", "kill"):
         commands.add_argument("--" + action, action="store_true")
     args = parser.parse_args()
+    if args.inject and (args.preview or args.preview_log or args.preview_run or args.outcome
+                        or args.click_awfc or args.click_run_to_end):
+        raise ValueError("Run --inject separately, without preview or click flags.")
+    if args.preview_log and (args.preview_run or args.outcome):
+        raise ValueError("Log preview cannot be combined with a one-shot route.")
+    machine_test = bool(args.preview_log or args.inject or args.outcome or args.click_awfc or args.click_run_to_end)
+    if machine_test and (args.demo or args.install is not None or args.disable or args.check or args.stop or args.kill):
+        raise ValueError("AWFC options require a manual Asymtek preview.")
     if args.disable:
         windows.schedule(False)
         return
     base = Path(sys.executable).parent if getattr(sys, "frozen", False) else Path.cwd()
     path = adjacent(base)
-    profile = read_profile(path, args.demo, args.preview)
-    if args.preview_run and (args.demo or args.preview or profile.demo or profile.preview):
+    profile = read_profile(path, args.demo, args.preview and not machine_test)
+    preview_run = args.preview_run or (machine_test and not args.preview_log and not args.inject)
+    if preview_run and (args.demo or (args.preview and args.preview_run) or profile.demo or profile.preview):
         raise ValueError("--preview-run runs real actions and cannot be combined with demo or preview.")
-    audit = Audit(profile.output(base))
+    if machine_test and not profile.app:
+        raise ValueError("AWFC options require the Asymtek profile.")
+    if args.preview_log or args.inject:
+        from apps.asymtek.preview import prepare_log
+        prepare_log(profile, base, args.inject)
+        if args.inject:
+            return
+        if profile.demo or profile.preview:
+            raise ValueError("Log preview requires demo and display-only mode to be off in JSON.")
+        args.outcome = "log"
+    if machine_test:
+        profile.app.configure_preview(profile, args.outcome, args.click_awfc, args.click_run_to_end)
+    audit = Audit(base / "preview" / "audit" if args.preview_log else profile.output(base))
     name = windows.instance_name(profile.demo)
     if args.install is not None:
         windows.schedule(True, args.install)
@@ -218,16 +251,18 @@ def main():
         return
     mutex = windows.claim(name)
     if not mutex:
+        if args.preview_log:
+            raise ValueError("Exit the running OneClick instance before starting log preview.")
         return
     try:
         start = workflow(path.name)
-        mode = ("preview-run" if args.preview_run else "demo" if profile.demo
+        mode = ("preview-log" if args.preview_log else "preview-run" if preview_run else "demo" if profile.demo
                 else "preview" if profile.preview else "production")
         launch = "scheduler" if args.check else "manual"
         startup = f"Started ({mode}, launch={launch}, workflows=1, config={path})"
         root = tk.Tk()
         root.withdraw()
-        app = Application(root, name, profile, audit, startup, start, preview_run=args.preview_run)
+        app = Application(root, name, profile, audit, startup, start, preview_run=preview_run)
         try:
             root.mainloop()
         finally:

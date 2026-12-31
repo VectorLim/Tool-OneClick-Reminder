@@ -126,7 +126,8 @@ class RecoveryTests(unittest.TestCase):
                                  ([GO], []), ([FAILURE], [])]:
             with self.subTest(signals=signals, windows=windows):
                 self.ui.reset_mock()
-                self.detector.run_active = False
+                self.detector = Detector(self.config, self.ui)
+                self.detector.caught_up.set()
                 self.run_cycle([(["Prompted Setup Finished", FAILURE], [BUSY]), ([], []), ([], []), (signals, windows)])
                 self.ui.open_prompted_setup.assert_called_once()
                 self.ui.return_to_run.assert_not_called()

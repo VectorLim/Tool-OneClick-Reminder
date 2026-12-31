@@ -144,8 +144,10 @@ class Popup:
         self.title.render(step.title, p.fontFamily, p.titleFontSize, font_scale,
                           bold=True, fields=self.active.fields)
         self.title.pack_configure(padx=round(width * .045), pady=(0, round(height * .025)))
+        self.shift_counts = self.active.fields.get("ShiftCounts", "")
+        stamp = f"Time    : {self.active.when.astimezone():%Y-%m-%d %H:%M:%S}"
         self.timestamp.configure(font=("Consolas", -small, "bold"),
-                                 text=f"Time    : {self.active.when.astimezone():%Y-%m-%d %H:%M:%S}")
+                                 text=stamp + ("    " + self.shift_counts if self.shift_counts else ""))
         self.timestamp.pack_configure(pady=(0, round(height * .023)))
         for (row, label), text in zip(self.rows, step.instructions):
             row.pack_configure(padx=round(width * .084))
@@ -226,6 +228,8 @@ class Popup:
         if self.auto and not self.queue.autofill and not self.active.saving:
             self.value.set("")
         if self.active is self.queue.current:
+            if self.active and self.active.fields.get("ShiftCounts", "") != self.shift_counts:
+                self.layout(*self.geometry[:2])
             self.update_stack()
             if was_deferred and self.active:
                 self.raise_window()

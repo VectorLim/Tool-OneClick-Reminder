@@ -128,7 +128,7 @@ def read_profile(path, demo=False, preview=False):
     if not isinstance(data, dict) or "logFile" not in data or "trigger" in data:
         raise ValueError("This version requires a logFile profile with manual tasks.")
     try:
-        profile = Profile(logFile=LogFile(**data.pop("logFile")), app=settings(data, path), **data)
+        profile = Profile(logFile=LogFile(**data.pop("logFile")), app=settings(data), **data)
     except TypeError as exc:
         raise ValueError(f"Invalid machine profile: {exc}") from exc
     if profile.demo is None:

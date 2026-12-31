@@ -16,7 +16,7 @@ from automation.windows import SW_RESTORE, _Window, _user32
 from reminder.__main__ import Application, workflow
 from reminder.audit import Audit
 from reminder.config import read_profile
-from apps.asymtek.fluidmove import Fluidmove, MODAL
+from apps.asymtek.fluidmove import ABORT_NOTICE, Fluidmove, MODAL
 from reminder.incidents import Incidents
 from reminder.monitor import Reader
 from reminder.workflow import ActionWarning
@@ -80,7 +80,31 @@ class DetectionTests(unittest.TestCase):
         self.assertEqual([i.title for i in self.queue.pending], ["DWV FAILED", "FWM FAILED"])
         self.ui.normal_run.assert_called_once()
 
-    def test_stop_once_at_limit_then_wait_for_end(self):
+    def test_same_day_replacement_and_truncation_cannot_replay_abort(self):
+        self.path.touch()
+        self.poll()
+        with self.path.open("ab") as stream:
+            stream.write((line(GO) + line(MISS) * 2).encode())
+        self.poll()
+        replacement = self.path.with_suffix(".new")
+        replacement.write_bytes((line(GO) + line(MISS) * 5).encode())
+        replacement.replace(self.path)
+        self.poll()
+        self.detector.caught_up.set()
+        self.assertIsNone(self.detector.take_action())
+        with self.path.open("ab") as stream:
+            stream.write(line(MISS).encode())
+        self.poll()
+        self.assertIsNone(self.detector.take_action())
+        self.path.write_bytes((line(GO) + line(MISS) * 3).encode())
+        self.poll()
+        self.assertIsNone(self.detector.take_action())
+        with self.path.open("ab") as stream:
+            stream.write((line(MISS) * 3).encode())
+        self.poll()
+        self.assertTrue(callable(self.detector.take_action()))
+
+    def test_abort_once_at_limit_then_wait_for_end(self):
         d = self.detector
         d.caught_up.set()
         for event in (GO, MISS, MISS, PASS, MISS, CAL + "Repeating calibration.", MISS):
@@ -88,16 +112,16 @@ class DetectionTests(unittest.TestCase):
             self.assertIsNone(d.take_action())
         self.assertIsNone(d.consume(line(MISS)))
         action = d.take_action()
-        self.ui.stop_fwm.side_effect = lambda guard: guard()
+        self.ui.abort_fwm.side_effect = lambda guard: guard()
         with patch.object(d.caught_up, "wait", return_value=True):
             action(Mock(**{"wait.return_value": False, "is_set.return_value": False}), Mock())
-        self.ui.stop_fwm.assert_called_once()
+        self.ui.abort_fwm.assert_called_once()
         self.assertIsNone(d.consume(line(MISS)))
         self.assertIsNone(d.take_action())
         self.assertFalse(d.reminder_ready())
         self.assertEqual(d.consume(line(END)), "FWM")
 
-    def test_cancel_queued_stop_when_state_changes(self):
+    def test_cancel_queued_abort_when_state_changes(self):
         for change in (PASS, END, GO, "Run Started,Board #2", "Current Program,PASSTHRU.fmw",
                        "Prompted Setup Script Loaded,Change", "Fluidmove Errors,Run Aborted."):
             d = Detector(self.profile.app, self.ui)
@@ -109,22 +133,66 @@ class DetectionTests(unittest.TestCase):
             d.consume(line(change))
             with patch.object(d.caught_up, "wait", return_value=True):
                 action(Mock(**{"wait.return_value": False, "is_set.return_value": False}), Mock())
-            self.ui.stop_fwm.assert_not_called()
+            self.ui.abort_fwm.assert_not_called()
             if change == PASS:
                 self.assertIsNone(d.consume(line(END)))
 
-    def test_yaml_limit_and_validation(self):
+    def test_limit_abort_requires_run_end_even_after_operator_acknowledgement(self):
+        d = self.detector
+        d.caught_up.set()
+        for event in (GO, MISS, MISS, MISS, "ABORT pressed"):
+            d.consume(line(event))
+        self.assertIsNone(d.take_action())  # An operator already clicked Abort.
+        self.assertEqual(d.consume(line("Fluidmove Errors,Run Aborted.")), "FWM")
+        queued = d.take_action()
+        self.assertIsNone(d.take_action())
+        d.consume(line("Fluidmove Message Acknowledged"))
+        queued(threading.Event(), Mock())
+        self.ui.acknowledge_abort.assert_not_called()
+        self.assertFalse(d.reminder_ready())
+        self.assertIsNone(d.consume(line(END)))
+        self.assertTrue(d.reminder_ready())
+        with patch.object(d, "_start_awfc_watcher") as watch:
+            self.ui.redirect.return_value = 7
+            d.on_confirm(Mock(), Mock(), Mock(), threading.Event())
+            self.ui.redirect.assert_called_once()
+            self.ui.open_prompted_setup.assert_not_called()
+            watch.assert_called_once()
+
+    def test_unrelated_abort_or_dwv_never_authorizes_ok(self):
+        for events in [(GO, DWV, "ABORT pressed"), (GO, MISS, MISS, MISS, PASS, "ABORT pressed"),
+                       (GO, MISS, MISS, MISS), (GO, MISS, MISS, MISS, "ABORT pressed", GO)]:
+            with self.subTest(events=events):
+                d = Detector(self.profile.app, self.ui)
+                d.caught_up.set()
+                for event in (*events, "Fluidmove Errors,Run Aborted."):
+                    d.consume(line(event))
+                self.assertIsNone(d.take_action())
+
+    def test_new_run_cancels_pending_abort_notice(self):
+        d = self.detector
+        d.caught_up.set()
+        for event in (GO, MISS, MISS, MISS, "ABORT pressed", "Fluidmove Errors,Run Aborted."):
+            d.consume(line(event))
+        action = d.take_action()
+        d.consume(line(GO))
+        action(threading.Event(), Mock())
+        self.ui.acknowledge_abort.assert_not_called()
+        self.assertFalse(d.reminder_ready())
+
+    def test_json_limit_and_validation(self):
         profile = self.path.with_suffix(".json")
-        profile.write_bytes(PROFILE.read_bytes())
-        yaml = profile.with_suffix(".yaml")
-        yaml.write_text("fwmFailureLimit: 2  # attempts")
+        data = json.loads(PROFILE.read_text())
+        data["asymtek"]["fwmFailureLimit"] = 2
+        profile.write_text(json.dumps(data))
         d = Detector(read_profile(profile).app, self.ui)
         d.caught_up.set()
         for event in (GO, MISS, MISS):
             d.consume(line(event))
         self.assertTrue(callable(d.take_action()))
-        for invalid in ("0", "-1", "true", "2.5", "3\nfwmFailureLimit: 4"):
-            yaml.write_text("fwmFailureLimit: " + invalid)
+        for invalid in (0, -1, True, 2.5, "3", None):
+            data["asymtek"]["fwmFailureLimit"] = invalid
+            profile.write_text(json.dumps(data))
             with self.assertRaisesRegex(ValueError, "fwmFailureLimit"):
                 read_profile(profile)
 
@@ -262,7 +330,8 @@ class DetectionTests(unittest.TestCase):
         with patch("reminder.__main__.Tray"), patch("apps.asymtek.fluidmove.Fluidmove") as factory:
             ui = factory.return_value
             ui.normal_run.return_value = False
-            ui.redirect.side_effect = [ActionWarning(MODAL), None]
+            ui.open_prompted_setup.side_effect = [ActionWarning(MODAL), (Mock(), "Prompted Setup", 7)]
+            ui.dialogs.return_value = []
             app = Application(root, "Test", self.profile, Audit(folder), "Started (test)", workflow(PROFILE.name))
             try:
                 wait(lambda: app.status.startswith("Listening"))
@@ -295,11 +364,13 @@ class DetectionTests(unittest.TestCase):
                 wait(lambda: app.popup.error["text"] == MODAL and app.popup.window.winfo_ismapped())
                 self.assertEqual(app.popup.active.title, "DWV FAILED")
                 self.assertEqual(app.popup.rows[0][1].text.get("1.0", "end-1c"), "Calibrate after DWV.")
-                self.assertEqual(ui.redirect.call_count, 1)
+                self.assertEqual(ui.open_prompted_setup.call_count, 1)
                 self.assertIs(app.incidents.pending[1], queued)
                 app.popup.button.invoke()
                 wait(lambda: not app.incidents.pending)
-                self.assertEqual(ui.redirect.call_count, 2)
+                self.assertEqual(ui.open_prompted_setup.call_count, 2)
+                ui.redirect.assert_not_called()
+                self.assertEqual(app.detector.shift.setups, 1)
                 log = next(folder.glob("oneclick-*.log")).read_text()
                 self.assertIn("CoveredIncidents=FWM(1)/" + queued.key, log)
                 self.assertNotIn('POPUP | Error="FWM FAILED"', log)
@@ -310,7 +381,7 @@ class DetectionTests(unittest.TestCase):
                 for timer in root.tk.call("after", "info"):
                     root.after_cancel(timer)
 
-    def test_preview_run_triggers_full_workflow_without_log_file(self):
+    def test_preview_run_stops_at_setup_without_log_file_or_result_watcher(self):
         root = tk.Tk()
         root.withdraw()
         self.addCleanup(root.destroy)
@@ -327,21 +398,23 @@ class DetectionTests(unittest.TestCase):
 
         with patch("reminder.__main__.Tray"), patch("apps.asymtek.fluidmove.Fluidmove") as factory:
             ui = factory.return_value
-            def redirect(guard, record):
+            ui.preview_start.return_value = (11, "Production", 7)
+            def redirect(guard, record, pid):
                 guard()
-                return 7
+                return pid
             ui.redirect.side_effect = redirect
-            ui.dialogs.side_effect = [["AUTO CALIBRATION RESULTS"], []]
             app = Application(root, "Test", self.profile, Audit(folder), "Started (preview-run)",
                               workflow(PROFILE.name), preview_run=True)
             try:
                 wait(lambda: app.popup.window.winfo_ismapped())
                 self.assertEqual(app.popup.title.text.get("1.0", "end-1c"), "DWV / FWM FAILED")
                 app.popup.button.invoke()
-                wait(lambda: not app.incidents.pending and ui.return_to_run.called)
+                wait(lambda: not app.incidents.pending)
+                self.assertFalse(self.profile.app.auto_start_awfc)
                 ui.redirect.assert_called_once()
                 ui.normal_run.assert_not_called()
-                ui.return_to_run.assert_called_once()
+                ui.dialogs.assert_not_called()
+                ui.return_to_run.assert_not_called()
             finally:
                 app.send("stop")
                 wait(lambda: any("Exited" in p.read_text() for p in folder.glob("oneclick-*.log")))
@@ -360,23 +433,59 @@ class RedirectTests(unittest.TestCase):
         self.guard = Mock()
         self.record = Mock()
 
-    def test_stop_only_on_verified_running_frame(self):
+    def test_abort_only_on_verified_running_frame(self):
         self.ui.frame = Mock(return_value=self.run_frame)
         self.ui.normal_run = Mock(return_value=True)
         self.ui.control = Mock()
         go = self.ui.control.return_value
         go.is_enabled.return_value = True
         with self.assertRaises(NavigationBlocked):
-            self.ui.stop_fwm(self.guard)
+            self.ui.abort_fwm(self.guard)
         self.ui.click.assert_not_called()
         go.is_enabled.return_value = False
-        self.ui.stop_fwm(self.guard)
+        self.ui.abort_fwm(self.guard)
         self.ui.click.assert_called_once()
         frame, role, verify = self.ui.click.call_args.args
-        self.assertEqual((frame, self.ui.ids[role]), (self.run_frame, 1792))
+        self.assertEqual((frame, self.ui.ids[role]), (self.run_frame, 1793))
         self.ui.frame.side_effect = NavigationBlocked(MODAL)
         with self.assertRaises(NavigationBlocked):
             verify()
+
+    def test_abort_notice_must_be_unique_owned_exact_and_rechecked(self):
+        parent, dialog, label, ok = Mock(hwnd=11), Mock(), Mock(), Mock()
+        parent.class_name.return_value = "Afx"
+        parent.window_text.return_value = "Fluidmove - Run Window"
+        parent.is_enabled.return_value = False
+        dialog.class_name.return_value = "#32770"
+        dialog.window_text.return_value = ABORT_NOTICE
+        dialog.owner.return_value = 11
+        for control in (parent, dialog, label, ok):
+            control.process_id.return_value = 7
+        ok.control_id.return_value = 1
+        controls = {"Button": [ok], "Static": [label]}
+        dialog.descendants.side_effect = lambda class_name: controls[class_name]
+        self.ui.desktop = Mock()
+        self.ui.desktop.windows.return_value = [parent, dialog]
+        run = (parent, "Run", 7)
+        captions = {label: "Run Aborted.", ok: "&Ok"}
+        with patch("apps.asymtek.fluidmove._caption", side_effect=captions.get):
+            for method, wrong in [(dialog.window_text, "FLUIDMOVE Message: 30487"),
+                                  (dialog.owner, 99), (dialog.process_id, 8)]:
+                original = method.return_value
+                method.return_value = wrong
+                self.assertFalse(self.ui.acknowledge_abort(run, self.guard))
+                method.return_value = original
+            controls["Button"].append(Mock())
+            with self.assertRaises(NavigationBlocked):
+                self.ui.acknowledge_abort(run, self.guard)
+            controls["Button"].pop()
+            self.ui.click.assert_not_called()
+            self.ui.acknowledge_abort(run, self.guard)
+            frame, role, verify = self.ui.click.call_args.args
+            self.assertEqual((frame, role), ((dialog, ABORT_NOTICE, 7), "abortOK"))
+            captions[label] = "Run Aborted. Reset controller?"
+            with self.assertRaises(NavigationBlocked):
+                verify()
 
     def test_startup_requires_wet_conveyor_and_real_recipe(self):
         self.ui.frame = Mock(return_value=self.run_frame)

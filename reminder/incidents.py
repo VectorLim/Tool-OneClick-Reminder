@@ -89,12 +89,20 @@ class Incidents:
         correlation = fields.get(field or "Correlation")
         if field and not correlation:
             return
+        if "ShiftCounts" in fields:
+            for pending in self.pending:
+                if not pending.saving:
+                    pending.fields["ShiftCounts"] = fields["ShiftCounts"]
+                    if "Recovery" in fields:
+                        pending.fields["Recovery"] = fields["Recovery"]
         for incident in self.pending:
             if (not incident.saving and incident.correlation == correlation
                     and not (self.current.saving and incident.key in self.current.related)):
                 incident.count += 1
                 return
-        item = self._incident(self.start, fields.copy(), number, when, correlation)
+        notice = fields.get("ReminderOnly") if self.profile.app else None
+        node = Node(notice, END) if notice else self.start
+        item = self._incident(node, fields.copy(), number, when, correlation)
         item.chain = item.key
         self.pending.append(item)
         return item
